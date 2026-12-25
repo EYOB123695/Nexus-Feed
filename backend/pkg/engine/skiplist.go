@@ -50,12 +50,16 @@ func NewSkipList(isAscending bool) *SkipList {
 	}
 }
 
-// shouldPrecede returns true if price 'a' should come before price 'b'.
-func (sl *SkipList) shouldPrecede(a, b float64) bool {
-	if sl.isAscending {
-		return a < b // For Asks: lower price has higher priority
+// shouldPrecede returns true if the node sorts before the (price, exchange) key.
+// The exchange breaks ties so venues quoting the same price keep separate levels.
+func (sl *SkipList) shouldPrecede(node *PriceNode, price float64, exchange string) bool {
+	if node.Price == price {
+		return node.Exchange < exchange
 	}
-	return a > b // For Bids: higher price has higher priority
+	if sl.isAscending {
+		return node.Price < price // For Asks: lower price has higher priority
+	}
+	return node.Price > price // For Bids: higher price has higher priority
 }
 
 // randomLevel generates a random height for a new node using the probability factor.
@@ -67,14 +71,14 @@ func (sl *SkipList) randomLevel() int {
 	return lvl
 }
 
-// InsertOrUpdate inserts a new price level or updates the quantity if it already exists in O(log N).
+// InsertOrUpdate inserts an exchange's price level or updates its quantity if it already exists in O(log N).
 func (sl *SkipList) InsertOrUpdate(price, quantity float64, exchange string, updatedAt int64) *PriceNode {
 	update := make([]*PriceNode, MaxLevel)
 	current := sl.head
 
 	// Step 1: Traverse from highest level down to find insert position
 	for i := sl.level - 1; i >= 0; i-- {
-		for current.Forward[i] != nil && sl.shouldPrecede(current.Forward[i].Price, price) {
+		for current.Forward[i] != nil && sl.shouldPrecede(current.Forward[i], price, exchange) {
 			current = current.Forward[i]
 		}
 		update[i] = current
@@ -83,12 +87,9 @@ func (sl *SkipList) InsertOrUpdate(price, quantity float64, exchange string, upd
 	current = current.Forward[0]
 
 	// Step 2: If price level already exists, update its quantity in-place
-	if current != nil && current.Price == price {
+	if current != nil && current.Price == price && current.Exchange == exchange {
 		current.Quantity = quantity
 		current.UpdatedAt = updatedAt
-		if exchange != "" {
-			current.Exchange = exchange
-		}
 		return current
 	}
 
@@ -119,13 +120,13 @@ func (sl *SkipList) InsertOrUpdate(price, quantity float64, exchange string, upd
 	return newNode
 }
 
-// Delete removes a price level from the skip list in O(log N) time.
-func (sl *SkipList) Delete(price float64) bool {
+// Delete removes an exchange's price level from the skip list in O(log N) time.
+func (sl *SkipList) Delete(price float64, exchange string) bool {
 	update := make([]*PriceNode, MaxLevel)
 	current := sl.head
 
 	for i := sl.level - 1; i >= 0; i-- {
-		for current.Forward[i] != nil && sl.shouldPrecede(current.Forward[i].Price, price) {
+		for current.Forward[i] != nil && sl.shouldPrecede(current.Forward[i], price, exchange) {
 			current = current.Forward[i]
 		}
 		update[i] = current
@@ -134,7 +135,7 @@ func (sl *SkipList) Delete(price float64) bool {
 	current = current.Forward[0]
 
 	// Node found, unlink it
-	if current != nil && current.Price == price {
+	if current != nil && current.Price == price && current.Exchange == exchange {
 		for i := 0; i < sl.level; i++ {
 			if update[i].Forward[i] != current {
 				break
@@ -152,6 +153,22 @@ func (sl *SkipList) Delete(price float64) bool {
 	}
 
 	return false
+}
+
+// Set stores an exchange's level, or removes it when the quantity is not positive.
+func (sl *SkipList) Set(lvl types.Level, exchange string, updatedAt int64) {
+	if lvl.Quantity > 0 {
+		sl.InsertOrUpdate(lvl.Price, lvl.Quantity, exchange, updatedAt)
+	} else {
+		sl.Delete(lvl.Price, exchange)
+	}
+}
+
+// Clear removes every level.
+func (sl *SkipList) Clear() {
+	clear(sl.head.Forward)
+	sl.level = 1
+	sl.count = 0
 }
 
 // PeekBest returns the top of the book (Best Bid or Best Ask) in instant O(1) time.

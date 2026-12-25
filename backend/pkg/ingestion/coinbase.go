@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
-	"strconv"
 	"strings"
 	"time"
 
@@ -80,6 +79,8 @@ func (c *CoinbaseAdapter) connectAndStream(ctx context.Context) error {
 		return fmt.Errorf("failed to dial Coinbase: %w", err)
 	}
 	defer conn.Close()
+	// Quotes from a dropped connection are no longer valid, so remove them until we reconnect.
+	defer clearBooks(ctx, c.dispatcher, "coinbase", c.symbols)
 
 	var productIDs []string
 	for _, sym := range c.symbols {
@@ -120,47 +121,27 @@ func (c *CoinbaseAdapter) connectAndStream(ctx context.Context) error {
 				continue
 			}
 
-			bidPrice, errBidP := strconv.ParseFloat(event.BestBid, 64)
-			bidSize, errBidS := strconv.ParseFloat(event.BestBidSize, 64)
-
-			askPrice, errAskP := strconv.ParseFloat(event.BestAsk, 64)
-			askSize, errAskS := strconv.ParseFloat(event.BestAskSize, 64)
-
-			normSymbol := c.normalizeSymbol(event.ProductID)
-
-			// 1. Submit Bid Tick
-			if errBidP == nil && errBidS == nil && bidPrice > 0 {
-				bidTick := types.MarketTick{
-					Exchange:        "coinbase",
-					Symbol:          normSymbol,
-					Side:            types.SideBid,
-					Price:           bidPrice,
-					Quantity:        bidSize,
-					Timestamp:       event.Time,
-					IngestionMicros: ingestionMicros,
-				}
-				if bidTick.Timestamp.IsZero() {
-					bidTick.Timestamp = now
-				}
-				c.dispatcher.SubmitTick(bidTick)
+			bids, errBid := parseTopLevel(event.BestBid, event.BestBidSize)
+			asks, errAsk := parseTopLevel(event.BestAsk, event.BestAskSize)
+			if errBid != nil || errAsk != nil {
+				continue
 			}
 
-			// 2. Submit Ask Tick
-			if errAskP == nil && errAskS == nil && askPrice > 0 {
-				askTick := types.MarketTick{
-					Exchange:        "coinbase",
-					Symbol:          normSymbol,
-					Side:            types.SideAsk,
-					Price:           askPrice,
-					Quantity:        askSize,
-					Timestamp:       event.Time,
-					IngestionMicros: ingestionMicros,
-				}
-				if askTick.Timestamp.IsZero() {
-					askTick.Timestamp = now
-				}
-				c.dispatcher.SubmitTick(askTick)
+			timestamp := event.Time
+			if timestamp.IsZero() {
+				timestamp = now
 			}
+
+			// The ticker channel carries the full current top of book, so it replaces the last one.
+			c.dispatcher.Submit(types.BookUpdate{
+				Kind:            types.UpdateSnapshot,
+				Exchange:        "coinbase",
+				Symbol:          c.normalizeSymbol(event.ProductID),
+				Bids:            bids,
+				Asks:            asks,
+				Timestamp:       timestamp,
+				IngestionMicros: ingestionMicros,
+			})
 		}
 	}
 }

@@ -26,37 +26,6 @@ func NewOrderBook(exchange, symbol string) *OrderBook {
 	}
 }
 
-// ApplyTick updates the order book with an incoming market tick.
-// If Quantity <= 0, the price level is removed (cancellation).
-// If Quantity > 0, the price level is updated or inserted in O(log N).
-func (ob *OrderBook) ApplyTick(tick types.MarketTick) {
-	ob.lastUpdated = tick.Timestamp
-	if ob.lastUpdated.IsZero() {
-		ob.lastUpdated = time.Now()
-	}
-
-	updatedAtMicros := ob.lastUpdated.UnixNano() / 1000
-
-	// Handle BID (Buy side)
-	if tick.Side == types.SideBid {
-		if tick.Quantity <= 0 {
-			ob.bids.Delete(tick.Price)
-		} else {
-			ob.bids.InsertOrUpdate(tick.Price, tick.Quantity, ob.Exchange, updatedAtMicros)
-		}
-		return
-	}
-
-	// Handle ASK (Sell side)
-	if tick.Side == types.SideAsk {
-		if tick.Quantity <= 0 {
-			ob.asks.Delete(tick.Price)
-		} else {
-			ob.asks.InsertOrUpdate(tick.Price, tick.Quantity, ob.Exchange, updatedAtMicros)
-		}
-	}
-}
-
 // GetBestBid returns the highest price willing to buy and its quantity in instant O(1) time.
 func (ob *OrderBook) GetBestBid() (float64, float64) {
 	price, qty, exists := ob.bids.PeekBest()
