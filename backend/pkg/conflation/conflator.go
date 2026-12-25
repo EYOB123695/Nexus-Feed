@@ -10,7 +10,7 @@ import (
 )
 
 // ConflationHandler is the callback signature triggered when a conflated batch is flushed.
-type ConflationHandler func(snapshots []types.ConsolidatedBook, arbs []*types.ArbitrageOpportunity)
+type ConflationHandler func(snapshots []types.ConsolidatedBook, arbs []*types.ArbitrageOpportunity, trades []types.Trade)
 
 // Conflator throttles and coalesces high-frequency market updates into periodic batches.
 type Conflator struct {
@@ -20,6 +20,8 @@ type Conflator struct {
 
 	pendingBooks map[string]types.ConsolidatedBook
 	pendingArbs  []*types.ArbitrageOpportunity
+	// Unlike books, every trade is delivered.
+	pendingTrades []types.Trade
 
 	inputCount  uint64
 	outputCount uint64
@@ -52,6 +54,14 @@ func (c *Conflator) Push(snapshot types.ConsolidatedBook, arb *types.ArbitrageOp
 	if arb != nil {
 		c.pendingArbs = append(c.pendingArbs, arb)
 	}
+}
+
+// PushTrade ingests one completed trade.
+func (c *Conflator) PushTrade(trade types.Trade) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.pendingTrades = append(c.pendingTrades, trade)
 }
 
 // PushBook ingests only an order book snapshot without arbitrage data.
@@ -95,7 +105,7 @@ func (c *Conflator) Start(ctx context.Context) {
 // Flush extracts pending updates, clears internal buffers, and invokes the downstream handler.
 func (c *Conflator) Flush() {
 	c.mu.Lock()
-	if len(c.pendingBooks) == 0 && len(c.pendingArbs) == 0 {
+	if len(c.pendingBooks) == 0 && len(c.pendingArbs) == 0 && len(c.pendingTrades) == 0 {
 		c.mu.Unlock()
 		return
 	}
@@ -106,6 +116,8 @@ func (c *Conflator) Flush() {
 	}
 
 	arbs := c.pendingArbs
+	trades := c.pendingTrades
+	c.pendingTrades = nil
 	c.pendingBooks = make(map[string]types.ConsolidatedBook)
 	c.pendingArbs = make([]*types.ArbitrageOpportunity, 0, 64)
 	c.lastFlush = time.Now()
@@ -115,7 +127,7 @@ func (c *Conflator) Flush() {
 	atomic.AddUint64(&c.arbsEmitted, uint64(len(arbs)))
 
 	if c.handler != nil {
-		c.handler(snapshots, arbs)
+		c.handler(snapshots, arbs, trades)
 	}
 }
 
@@ -138,16 +150,3 @@ func (c *Conflator) GetPendingCount() (bookCount int, arbCount int) {
 
 	return len(c.pendingBooks), len(c.pendingArbs)
 }
-
-
-
-    
-
-
-
-
-	
-
-
-
-

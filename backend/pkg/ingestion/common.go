@@ -18,6 +18,9 @@ const (
 	stableConnection = time.Minute
 )
 
+// TradeHandler receives every completed trade.
+type TradeHandler func(types.Trade)
+
 // errMissedUpdates means the exchange's messages skipped a number, so the book can no longer be
 // trusted. Reconnecting removes the book and loads a new one.
 var errMissedUpdates = errors.New("missed updates")

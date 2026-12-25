@@ -1,4 +1,5 @@
-import { ConsolidatedBook, HealthStatus, SystemTelemetry } from '@/types/market';
+import { CandleHistory, Interval } from '@/lib/candles';
+import { ConsolidatedBook, HealthStatus, MarketSymbol, SystemTelemetry, Trade } from '@/types/market';
 
 const API_BASE_URL =
   process.env.NEXT_PUBLIC_API_URL ||
@@ -35,6 +36,22 @@ export async function fetchOrderBookSnapshot(symbol: string = 'BTC-USDT'): Promi
     throw new Error(`Failed to fetch book snapshot for ${symbol}: ${res.statusText}`);
   }
 
+  return res.json();
+}
+
+/** A market's latest trades, oldest first. */
+export async function fetchRecentTrades(symbol: MarketSymbol): Promise<Trade[]> {
+  const res = await fetch(`${API_BASE_URL}/api/trades?symbol=${symbol}`, { cache: 'no-store' });
+  if (!res.ok) throw new Error(`Failed to fetch trades for ${symbol}`);
+  return res.json();
+}
+
+/** A market's latest candles, oldest first. */
+export async function fetchCandles(symbol: MarketSymbol, interval: Interval): Promise<CandleHistory> {
+  const res = await fetch(`${API_BASE_URL}/api/candles?symbol=${symbol}&interval=${interval}`, {
+    cache: 'no-store',
+  });
+  if (!res.ok) throw new Error(`Failed to fetch candles for ${symbol}`);
   return res.json();
 }
 

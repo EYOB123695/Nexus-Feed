@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -107,7 +108,7 @@ func TestBinanceRecoversFromLostMessage(t *testing.T) {
 		send(depthEvent(15, 16, "98", "4")) // Number 14 is lost.
 	})
 
-	adapter := NewBinanceAdapter([]string{"BTC-USDT"}, dispatcher)
+	adapter := NewBinanceAdapter([]string{"BTC-USDT"}, dispatcher, func(types.Trade) {})
 	adapter.streamURL, adapter.restURL = stream, rest.URL
 	go adapter.Start(ctx)
 
@@ -185,7 +186,7 @@ func TestCoinbaseRecoversFromLostMessage(t *testing.T) {
 		conn.WriteJSON(coinbaseLevels(3, "update", "bid", "101", "1")) // Number 2 is lost.
 	})
 
-	adapter := NewCoinbaseAdapter([]string{"BTC-USDT"}, dispatcher)
+	adapter := NewCoinbaseAdapter([]string{"BTC-USDT"}, dispatcher, func(types.Trade) {})
 	adapter.streamURL = stream
 	go adapter.Start(ctx)
 
@@ -225,5 +226,33 @@ func TestReconnectWaitsLongerEachTime(t *testing.T) {
 	runWithReconnect(ctx, "Test", newFeedMonitor("test"), func(context.Context) error { attempts++; return errors.New("down") })
 	if attempts != 2 { // At 0 and 1 seconds. The third would be at 3 seconds.
 		t.Errorf("attempts = %d, want 2", attempts)
+	}
+}
+
+func TestTradesUseTheTakerSide(t *testing.T) {
+	var got []types.Trade
+	collect := func(trade types.Trade) { got = append(got, trade) }
+
+	binance := NewBinanceAdapter([]string{"BTC-USDT"}, nil, collect)
+	markets := map[string]*binanceMarket{"BTCUSDT": {symbol: "BTC-USDT"}}
+	// Go matches JSON names without case, so "M" must not overwrite "m".
+	if err := binance.handleTrade([]byte(`{"s":"BTCUSDT","a":7,"p":"100","q":"2","T":5,"m":false,"M":true}`), markets); err != nil {
+		t.Fatal(err)
+	}
+
+	coinbase := NewCoinbaseAdapter([]string{"BTC-USDT"}, nil, collect)
+	trade := coinbaseTrade{ID: "9", ProductID: "BTC-USD", Price: "100", Size: "3", Time: time.UnixMilli(6), MakerSide: "BUY"}
+	coinbase.handleTrade(trade) // Ignored while the USDT rate is unknown.
+	coinbase.rate = types.Rate{Bid: 1, Ask: 3}
+	if err := coinbase.handleTrade(trade); err != nil {
+		t.Fatal(err)
+	}
+
+	want := []types.Trade{
+		{ID: "7", Exchange: "binance", Symbol: "BTC-USDT", Side: types.Buy, Price: 100, Quantity: 2, TimeMillis: 5},
+		{ID: "9", Exchange: "coinbase", Symbol: "BTC-USDT", Side: types.Sell, Price: 200, Quantity: 3, TimeMillis: 6},
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("trades = %+v, want %+v", got, want)
 	}
 }

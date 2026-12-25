@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -19,16 +20,30 @@ const (
 	binanceRestURL   = "https://data-api.binance.vision"
 	// binanceSnapshotLevels is the most levels per side that Binance returns.
 	binanceSnapshotLevels = 5000
+	binanceTradeSuffix    = "@aggTrade"
 )
 
 type binanceCombinedEvent struct {
-	Data binanceDepthEvent `json:"data"`
+	Stream string          `json:"stream"`
+	Data   json.RawMessage `json:"data"`
 }
 
-// BinanceAdapter manages a live WebSocket connection to Binance's public depth feed.
+// binanceTrade combines the trades of one order at one price.
+type binanceTrade struct {
+	Symbol       string `json:"s"`
+	ID           int64  `json:"a"`
+	Price        string `json:"p"`
+	Quantity     string `json:"q"`
+	TimeMillis   int64  `json:"T"`
+	BuyerIsMaker bool   `json:"m"`
+	Ignored      bool   `json:"M"` // Stops Go from matching "M" to the field above.
+}
+
+// BinanceAdapter manages a live WebSocket connection to Binance's public depth and trade feeds.
 type BinanceAdapter struct {
 	symbols    []string
 	dispatcher *engine.Dispatcher
+	onTrade    TradeHandler
 	monitor    *feedMonitor
 	streamURL  string
 	restURL    string
@@ -36,10 +51,11 @@ type BinanceAdapter struct {
 }
 
 // NewBinanceAdapter constructs and initializes a new BinanceAdapter instance.
-func NewBinanceAdapter(symbols []string, dispatcher *engine.Dispatcher) *BinanceAdapter {
+func NewBinanceAdapter(symbols []string, dispatcher *engine.Dispatcher, onTrade TradeHandler) *BinanceAdapter {
 	return &BinanceAdapter{
 		symbols:    symbols,
 		dispatcher: dispatcher,
+		onTrade:    onTrade,
 		monitor:    newFeedMonitor("binance"),
 		streamURL:  binanceStreamURL,
 		restURL:    binanceRestURL,
@@ -63,7 +79,8 @@ func (b *BinanceAdapter) connectAndStream(ctx context.Context) error {
 	streamNames := make([]string, 0, len(b.symbols))
 	for _, symbol := range b.symbols {
 		binanceSymbol := strings.ReplaceAll(symbol, "-", "")
-		streamNames = append(streamNames, strings.ToLower(binanceSymbol)+"@depth@100ms")
+		streamPrefix := strings.ToLower(binanceSymbol)
+		streamNames = append(streamNames, streamPrefix+"@depth@100ms", streamPrefix+binanceTradeSuffix)
 		markets[binanceSymbol] = &binanceMarket{
 			symbol:     symbol,
 			dispatcher: b.dispatcher,
@@ -98,15 +115,55 @@ func (b *BinanceAdapter) connectAndStream(ctx context.Context) error {
 		if err := json.Unmarshal(rawMsg, &event); err != nil {
 			return fmt.Errorf("unreadable message: %w", err)
 		}
-		market, known := markets[event.Data.Symbol]
+		if strings.HasSuffix(event.Stream, binanceTradeSuffix) {
+			if err := b.handleTrade(event.Data, markets); err != nil {
+				return err
+			}
+			continue
+		}
+
+		var depth binanceDepthEvent
+		if err := json.Unmarshal(event.Data, &depth); err != nil {
+			return fmt.Errorf("unreadable depth event: %w", err)
+		}
+		market, known := markets[depth.Symbol]
 		if !known {
 			continue
 		}
-		if err := market.handle(ctx, event.Data, receivedAt); err != nil {
+		if err := market.handle(ctx, depth, receivedAt); err != nil {
 			return fmt.Errorf("%s: %w", market.symbol, err)
 		}
 	}
 	return ctx.Err()
+}
+
+func (b *BinanceAdapter) handleTrade(data json.RawMessage, markets map[string]*binanceMarket) error {
+	var trade binanceTrade
+	if err := json.Unmarshal(data, &trade); err != nil {
+		return fmt.Errorf("unreadable trade: %w", err)
+	}
+	market, known := markets[trade.Symbol]
+	if !known {
+		return nil
+	}
+	level, err := parseLevel(trade.Price, trade.Quantity)
+	if err != nil {
+		return err
+	}
+	side := types.Buy
+	if trade.BuyerIsMaker {
+		side = types.Sell
+	}
+	b.onTrade(types.Trade{
+		ID:         strconv.FormatInt(trade.ID, 10),
+		Exchange:   "binance",
+		Symbol:     market.symbol,
+		Side:       side,
+		Price:      level.Price,
+		Quantity:   level.Quantity,
+		TimeMillis: trade.TimeMillis,
+	})
+	return nil
 }
 
 func (b *BinanceAdapter) fetchSnapshot(ctx context.Context, binanceSymbol string) (binanceSnapshot, error) {

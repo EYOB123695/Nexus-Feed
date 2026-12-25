@@ -22,7 +22,7 @@ func TestSilentFeedLosesItsPricesAndRecovers(t *testing.T) {
 		// The connection stays open, but nothing else is ever sent.
 	})
 
-	adapter := NewCoinbaseAdapter([]string{"BTC-USDT"}, dispatcher)
+	adapter := NewCoinbaseAdapter([]string{"BTC-USDT"}, dispatcher, func(types.Trade) {})
 	adapter.streamURL = stream
 	adapter.monitor.silenceLimit = 300 * time.Millisecond
 	if status := adapter.Health().Status; status != types.FeedOffline {
