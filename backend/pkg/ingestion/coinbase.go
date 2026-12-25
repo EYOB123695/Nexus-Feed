@@ -59,6 +59,7 @@ type coinbaseTicker struct {
 type CoinbaseAdapter struct {
 	symbols    []string
 	dispatcher *engine.Dispatcher
+	monitor    *feedMonitor
 	streamURL  string
 }
 
@@ -67,13 +68,19 @@ func NewCoinbaseAdapter(symbols []string, dispatcher *engine.Dispatcher) *Coinba
 	return &CoinbaseAdapter{
 		symbols:    symbols,
 		dispatcher: dispatcher,
+		monitor:    newFeedMonitor("coinbase"),
 		streamURL:  coinbaseStreamURL,
 	}
 }
 
 // Start launches the Coinbase ingestion loop with automatic reconnection.
 func (c *CoinbaseAdapter) Start(ctx context.Context) {
-	runWithReconnect(ctx, "Coinbase", c.connectAndStream)
+	runWithReconnect(ctx, "Coinbase", c.monitor, c.connectAndStream)
+}
+
+// Health returns the state of the connection. Its latency fields are left empty.
+func (c *CoinbaseAdapter) Health() types.FeedHealth {
+	return c.monitor.health()
 }
 
 // connectAndStream keeps every symbol's book up to date until the connection fails or misses an update.
@@ -106,11 +113,10 @@ func (c *CoinbaseAdapter) connectAndStream(ctx context.Context) error {
 	log.Printf("[Coinbase] Connected successfully. Subscribed to: %v", productIDs)
 
 	for nextSequence := int64(0); ctx.Err() == nil; nextSequence++ {
-		_, rawMsg, err := conn.ReadMessage()
+		rawMsg, receivedAt, err := c.monitor.read(conn)
 		if err != nil {
-			return fmt.Errorf("read error: %w", err)
+			return err
 		}
-		receivedAt := time.Now()
 
 		var msg coinbaseMessage
 		if err := json.Unmarshal(rawMsg, &msg); err != nil {
@@ -157,11 +163,10 @@ func (c *CoinbaseAdapter) handle(ctx context.Context, msg coinbaseMessage, recei
 // publishLevels waits when the engine's queue is full, because dropping a change would corrupt the book.
 func (c *CoinbaseAdapter) publishLevels(ctx context.Context, event coinbaseEvent, receivedAt time.Time) error {
 	update := types.BookUpdate{
-		Kind:            types.UpdateDelta,
-		Exchange:        "coinbase",
-		Symbol:          c.normalizeSymbol(event.ProductID),
-		Timestamp:       receivedAt,
-		IngestionMicros: receivedAt.UnixMicro(),
+		Kind:      types.UpdateDelta,
+		Exchange:  "coinbase",
+		Symbol:    c.normalizeSymbol(event.ProductID),
+		Timestamp: receivedAt,
 	}
 	if event.Type == "snapshot" {
 		update.Kind = types.UpdateSnapshot
@@ -183,12 +188,11 @@ func (c *CoinbaseAdapter) publishLevels(ctx context.Context, event coinbaseEvent
 func (c *CoinbaseAdapter) publishRate(ctx context.Context, rate types.Rate, receivedAt time.Time) error {
 	for _, symbol := range c.symbols {
 		err := c.dispatcher.SubmitBlocking(ctx, types.BookUpdate{
-			Kind:            types.UpdateRate,
-			Exchange:        "coinbase",
-			Symbol:          symbol,
-			Rate:            rate,
-			Timestamp:       receivedAt,
-			IngestionMicros: receivedAt.UnixMicro(),
+			Kind:      types.UpdateRate,
+			Exchange:  "coinbase",
+			Symbol:    symbol,
+			Rate:      rate,
+			Timestamp: receivedAt,
 		})
 		if err != nil {
 			return err

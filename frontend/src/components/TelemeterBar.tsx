@@ -1,16 +1,11 @@
 'use client';
 
 import React from 'react';
-import { useQuery } from '@tanstack/react-query';
-import { fetchTelemetry } from '@/lib/api';
+import { useTelemetry } from '@/hooks/useTelemetry';
 import { Activity, Cpu, Gauge, Layers, Server } from 'lucide-react';
 
 export default function TelemetryBar() {
-  const { data: telemetry, isLoading, isError } = useQuery({
-    queryKey: ['system-telemetry'],
-    queryFn: fetchTelemetry,
-    refetchInterval: 1000,
-  });
+  const { data: telemetry, isLoading, isError } = useTelemetry();
 
   if (isLoading && !telemetry) {
     return (
@@ -26,7 +21,7 @@ export default function TelemetryBar() {
       <div className="bg-rose-950/30 border-b border-rose-900/50 px-4 py-1.5 text-xs font-mono text-rose-400 flex items-center justify-between">
         <div className="flex items-center gap-2">
           <Server className="w-3.5 h-3.5 text-rose-500" />
-          <span>Telemetry Stream Offline — Backend not detected on http://localhost:8080</span>
+          <span>The server is not answering. Retrying every second.</span>
         </div>
       </div>
     );
@@ -34,12 +29,12 @@ export default function TelemetryBar() {
 
   const engine = telemetry?.engine;
   const conflation = telemetry?.conflation;
-  const latency = engine?.average_latency_micros ?? 0;
+  const latency = engine?.p99_micros ?? 0;
 
   const latencyColor =
-    latency < 50
+    latency < 1000
       ? 'text-emerald-400'
-      : latency < 200
+      : latency < 5000
       ? 'text-yellow-400'
       : 'text-rose-400';
 
@@ -55,7 +50,7 @@ export default function TelemetryBar() {
             <Activity className="w-3.5 h-3.5 text-cyan-400" />
             <span className="text-gray-400">Throughput:</span>
             <span className="text-white font-semibold">
-              {engine?.messages_per_sec ? engine.messages_per_sec.toLocaleString() : 0}{' '}
+              {(engine?.updates_per_sec ?? 0).toFixed(0)}{' '}
               <span className="text-[10px] text-gray-400 font-normal">msgs/s</span>
             </span>
           </div>
@@ -65,9 +60,9 @@ export default function TelemetryBar() {
           {/* Engine Latency */}
           <div className="flex items-center gap-2">
             <Gauge className={`w-3.5 h-3.5 ${latencyColor}`} />
-            <span className="text-gray-400">Engine Latency:</span>
+            <span className="text-gray-400">Engine p50 / p99:</span>
             <span className={`font-semibold ${latencyColor}`}>
-              {latency.toFixed(2)} <span className="text-[10px] text-gray-400 font-normal">µs</span>
+              {(engine?.p50_micros ?? 0).toFixed(0)} / {latency.toFixed(0)} <span className="text-[10px] text-gray-400 font-normal">µs</span>
             </span>
           </div>
 
@@ -78,8 +73,8 @@ export default function TelemetryBar() {
             <Layers className="w-3.5 h-3.5 text-purple-400" />
             <span className="text-gray-400">Conflation:</span>
             <span className="text-white font-semibold">
-              {conflation?.compression_ratio ? conflation.compression_ratio.toFixed(1) : 0}%{' '}
-              <span className="text-[10px] text-gray-400 font-normal">saved</span>
+              {(conflation?.compression_ratio ?? 0).toFixed(1)}{' '}
+              <span className="text-[10px] text-gray-400 font-normal">updates per send</span>
             </span>
           </div>
 

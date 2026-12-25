@@ -18,6 +18,7 @@ import (
 	"nexus-feed/backend/pkg/engine"
 	"nexus-feed/backend/pkg/ingestion"
 	"nexus-feed/backend/pkg/stream"
+	"nexus-feed/backend/pkg/types"
 )
 
 // takerFee reads a fee in basis points from the environment and returns it as a fraction.
@@ -113,7 +114,13 @@ func main() {
 		engineMetrics := dispatcher.GetMetrics()
 		inputs, outputs, arbs, ratio := conflator.GetMetrics()
 
+		feeds := []types.FeedHealth{binanceAdapter.Health(), coinbaseAdapter.Health()}
+		for i := range feeds {
+			feeds[i].LatencyStats = dispatcher.ExchangeLatency(feeds[i].Exchange)
+		}
+
 		metricsPayload := map[string]interface{}{
+			"feeds":  feeds,
 			"engine": engineMetrics,
 			"conflation": map[string]interface{}{
 				"raw_inputs_received": inputs,

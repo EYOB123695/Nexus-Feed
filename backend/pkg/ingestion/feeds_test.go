@@ -26,7 +26,9 @@ func fakeExchange(t *testing.T, script func(conn *websocket.Conn, connection int
 		}
 		defer conn.Close()
 		script(conn, connections.Add(1))
-		conn.ReadMessage() // Stay open until the adapter leaves.
+		for err == nil { // Stay open until the adapter leaves.
+			_, _, err = conn.ReadMessage()
+		}
 	}))
 	t.Cleanup(server.Close)
 	return "ws" + strings.TrimPrefix(server.URL, "http")
@@ -220,7 +222,7 @@ func TestReconnectWaitsLongerEachTime(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2500*time.Millisecond)
 	defer cancel()
 	attempts := 0
-	runWithReconnect(ctx, "Test", func(context.Context) error { attempts++; return errors.New("down") })
+	runWithReconnect(ctx, "Test", newFeedMonitor("test"), func(context.Context) error { attempts++; return errors.New("down") })
 	if attempts != 2 { // At 0 and 1 seconds. The third would be at 3 seconds.
 		t.Errorf("attempts = %d, want 2", attempts)
 	}

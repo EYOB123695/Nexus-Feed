@@ -1,9 +1,9 @@
 import Reveal from './Reveal';
 
 const STEPS = [
-  { name: 'Exchanges', detail: 'Binance and Coinbase push quotes over WebSocket.' },
-  { name: 'Adapters', detail: 'Go services parse each feed and convert USD to USDT.' },
-  { name: 'Order book', detail: 'Skip lists keep prices sorted. A new quote replaces the old one.' },
+  { name: 'Exchanges', detail: 'Binance and Coinbase send their full order books, then every change.' },
+  { name: 'Adapters', detail: 'Go services check every message number and reload the book if one is lost.' },
+  { name: 'Order book', detail: 'Skip lists keep thousands of prices sorted. USD is converted to USDT.' },
   { name: 'Batching', detail: 'The latest book per market is sent every 50 ms.' },
   { name: 'Your screen', detail: 'A Next.js terminal draws the book as it arrives.' },
 ];
@@ -31,7 +31,7 @@ export default function Pipeline() {
           </ol>
         </Reveal>
         <p className="mt-14 max-w-2xl text-gray-400 leading-relaxed">
-          If an exchange disconnects, its prices are removed right away. The book never compares a
+          If an exchange disconnects or goes silent, its prices are removed. The book never compares a
           live quote with one from a connection it knows is gone.
         </p>
       </div>
