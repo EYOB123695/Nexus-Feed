@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { useLogOut, useSession } from '@/hooks/useSession';
 
-/** Shows a sign-in link to visitors, and the email with a sign-out button to members. */
+/** Shows a sign-in link to visitors, and the dashboard link with a sign-out button to members. */
 export default function AccountMenu() {
   const { data: user, isPending } = useSession();
   const logOut = useLogOut();
@@ -19,14 +19,14 @@ export default function AccountMenu() {
   }
   return (
     <div className="flex items-center gap-3 text-sm">
-      <span className="hidden sm:inline max-w-44 truncate text-gray-400" title={user.email}>
-        {user.email}
-      </span>
+      <Link href="/dashboard" title={user.email} className="font-medium text-white hover:text-amber-300">
+        Dashboard
+      </Link>
       <button
         type="button"
         onClick={() => logOut.mutate()}
         disabled={logOut.isPending}
-        className="font-medium text-white hover:text-amber-300 disabled:opacity-60"
+        className="whitespace-nowrap text-gray-400 hover:text-white disabled:opacity-60"
       >
         {logOut.isError ? 'Sign out failed. Retry' : 'Sign out'}
       </button>

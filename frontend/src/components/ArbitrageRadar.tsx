@@ -1,12 +1,13 @@
 'use client';
 
 import React, { useState } from 'react';
-import { ArbitrageOpportunity, ConsolidatedBook } from '@/types/market';
+import { ArbitrageOpportunity } from '@/types/market';
 import { ArrowRight, Calculator, Flame, TrendingUp } from 'lucide-react';
 
 interface ArbitrageRadarProps {
   opportunities: ArbitrageOpportunity[];
-  book: ConsolidatedBook | null;
+  /** The best cross-exchange trade right now, even at a loss. */
+  route: ArbitrageOpportunity | undefined;
   onClearHistory: () => void;
 }
 
@@ -33,11 +34,10 @@ const formatSignedMoney = (val: number) => `${val >= 0 ? '+' : '-'}$${formatMone
 
 export default function ArbitrageRadar({
   opportunities,
-  book,
+  route,
   onClearHistory,
 }: ArbitrageRadarProps) {
   const [simCapital, setSimCapital] = useState<number>(10000);
-  const route = book?.best_route;
   const isProfitable = !!route && route.profit_pct > 0;
   const netColor = isProfitable ? 'text-emerald-400' : 'text-rose-400';
   // A trade cannot be larger than the quantity offered at the best prices.

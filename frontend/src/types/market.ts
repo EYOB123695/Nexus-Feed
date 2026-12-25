@@ -5,7 +5,8 @@
 // 1. Supported exchange identifiers matching Go ingestion adapters (Binance, Coinbase, Kraken)
 export type ExchangeName = 'binance' | 'coinbase' | 'kraken';
 // 2. Supported trading market pairs
-export type MarketSymbol = 'BTC-USDT' | 'ETH-USDT' | 'SOL-USDT' | 'ALL';
+export const SYMBOLS = ['BTC-USDT', 'ETH-USDT', 'SOL-USDT'] as const;
+export type MarketSymbol = (typeof SYMBOLS)[number];
 // 3. Order Book Side
 export type OrderSide = 'BID' | 'ASK';
 

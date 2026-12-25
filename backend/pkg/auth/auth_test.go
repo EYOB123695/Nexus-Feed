@@ -7,10 +7,12 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
 	"time"
+
+	"nexus-feed/backend/pkg/database"
+	"nexus-feed/backend/pkg/database/dbtest"
 )
 
 func TestPasswordHash(t *testing.T) {
@@ -93,7 +95,8 @@ func TestCheckNewCredentials(t *testing.T) {
 }
 
 func TestWithoutDatabase(t *testing.T) {
-	s, err := New("")
+	db, _ := database.Open("")
+	s, err := New(db)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,32 +105,11 @@ func TestWithoutDatabase(t *testing.T) {
 	}
 }
 
-func TestBadDatabaseAddressIsNotRepeated(t *testing.T) {
-	_, err := New("postgresql://user:topsecret@host:notaport/db")
-	if err == nil || strings.Contains(err.Error(), "topsecret") {
-		t.Errorf("error = %v, want one without the password", err)
-	}
-}
-
-// The tests below need PostgreSQL. Set TEST_DATABASE_URL to run them.
 func newTestService(t *testing.T) *Service {
 	t.Helper()
-	url := os.Getenv("TEST_DATABASE_URL")
-	if url == "" {
-		t.Skip("TEST_DATABASE_URL is not set")
-	}
-	s, err := New(url)
+	s, err := New(dbtest.Open(t))
 	if err != nil {
 		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() { defer close(done); s.Run(ctx) }()
-	t.Cleanup(func() { cancel(); <-done })
-	for deadline := time.Now().Add(10 * time.Second); !s.ready.Load(); time.Sleep(10 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatal("the database did not become ready")
-		}
 	}
 	return s
 }
@@ -231,7 +213,7 @@ func TestExpiredSession(t *testing.T) {
 	s := newTestService(t)
 	_, body := newCredentials()
 	_, cookie, _ := call(t, s, "POST", "/api/auth/signup", body, nil, nil)
-	if _, err := s.store.pool.Exec(t.Context(),
+	if _, err := s.db.Exec(t.Context(),
 		`UPDATE sessions SET expires_at = now() - interval '1 second' WHERE token_hash = $1`,
 		hashToken(cookie.Value)); err != nil {
 		t.Fatal(err)
@@ -250,9 +232,29 @@ func TestOtherSitesCannotPost(t *testing.T) {
 	}
 }
 
-func TestMigrationsCanRunAgain(t *testing.T) {
+func TestRequireUser(t *testing.T) {
 	s := newTestService(t)
-	if err := s.store.migrate(t.Context()); err != nil {
-		t.Error(err)
+	email, body := newCredentials()
+	_, cookie, _ := call(t, s, "POST", "/api/auth/signup", body, nil, nil)
+
+	handler := s.RequireUser(func(w http.ResponseWriter, r *http.Request, user User) {
+		io.WriteString(w, user.Email)
+	})
+	request := func(cookie *http.Cookie) *httptest.ResponseRecorder {
+		r := httptest.NewRequest("GET", "/", nil)
+		if cookie != nil {
+			r.AddCookie(cookie)
+		}
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		return w
+	}
+	if w := request(cookie); w.Code != http.StatusOK || w.Body.String() != email {
+		t.Errorf("signed in = %d %s, want %s", w.Code, w.Body, email)
+	}
+	for name, cookie := range map[string]*http.Cookie{"visitor": nil, "made-up session": {Name: cookieName, Value: "x"}} {
+		if w := request(cookie); w.Code != http.StatusUnauthorized {
+			t.Errorf("%s = %d, want 401", name, w.Code)
+		}
 	}
 }

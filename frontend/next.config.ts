@@ -6,7 +6,10 @@ const nextConfig: NextConfig = {
   // Account requests go through this site so the session cookie belongs to it.
   // Browsers block cookies that belong to a different site than the page.
   async rewrites() {
-    return [{ source: '/api/auth/:path*', destination: `${backendUrl}/api/auth/:path*` }];
+    return ['/api/auth/:path*', '/api/me/:path*'].map((source) => ({
+      source,
+      destination: `${backendUrl}${source}`,
+    }));
   },
 };
 

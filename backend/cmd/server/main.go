@@ -15,8 +15,10 @@ import (
 
 	"nexus-feed/backend/pkg/auth"
 	"nexus-feed/backend/pkg/conflation"
+	"nexus-feed/backend/pkg/database"
 	"nexus-feed/backend/pkg/engine"
 	"nexus-feed/backend/pkg/ingestion"
+	"nexus-feed/backend/pkg/preferences"
 	"nexus-feed/backend/pkg/stream"
 	"nexus-feed/backend/pkg/types"
 )
@@ -71,19 +73,26 @@ func main() {
 	log.Printf("[Ingestion] Live feeds active for Binance & Coinbase. Symbols: %v\n", symbols)
 
 	// 5. Accounts connect in the background so market data never waits for the database
-	accounts, err := auth.New(os.Getenv("DATABASE_URL"))
+	db, err := database.Open(os.Getenv("DATABASE_URL"))
+	if err != nil {
+		log.Fatalf("[Database] %v", err)
+	}
+	accounts, err := auth.New(db)
 	if err != nil {
 		log.Fatalf("[Auth] %v", err)
 	}
-	accountsDone := make(chan struct{})
+	userPreferences := preferences.New(db, symbols, fees)
+	databaseDone := make(chan struct{})
 	go func() {
-		defer close(accountsDone)
-		accounts.Run(ctx)
+		defer close(databaseDone)
+		db.Run(ctx, accounts.Run)
 	}()
 
 	// 6. Configure HTTP & WebSocket routes
 	mux := http.NewServeMux()
 	mux.Handle("/api/auth/", accounts)
+	mux.Handle("GET /api/me/preferences", accounts.RequireUser(userPreferences.Get))
+	mux.Handle("PUT /api/me/preferences", accounts.RequireUser(userPreferences.Put))
 
 	mux.HandleFunc("/ws", func(w http.ResponseWriter, r *http.Request) {
 		wsHub.ServeWS(w, r)
@@ -160,7 +169,7 @@ func main() {
 	// Global CORS handler
 	corsHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Market data is public to every site, but accounts are not.
-		if strings.HasPrefix(r.URL.Path, "/api/auth/") {
+		if strings.HasPrefix(r.URL.Path, "/api/auth/") || strings.HasPrefix(r.URL.Path, "/api/me/") {
 			mux.ServeHTTP(w, r)
 			return
 		}
@@ -213,7 +222,7 @@ func main() {
 		log.Printf("[Server] Server forced to shutdown: %v\n", err)
 	}
 	cancel()
-	<-accountsDone
+	<-databaseDone
 
 	log.Println("[Server] Nexus-Feed shutdown complete. Bye!")
 }
