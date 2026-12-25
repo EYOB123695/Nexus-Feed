@@ -7,8 +7,6 @@ import Hero from '@/components/landing/Hero';
 import { LiveMarketProvider } from '@/components/landing/LiveMarket';
 import Pipeline from '@/components/landing/Pipeline';
 
-const GITHUB_URL = 'https://github.com/EYOB123695/Nexus-Feed';
-
 export default function Home() {
   return (
     <LiveMarketProvider>
@@ -24,9 +22,6 @@ export default function Home() {
             </a>
             <a href="#how-it-works" className="hidden sm:inline hover:text-white">
               How it works
-            </a>
-            <a href={GITHUB_URL} className="hover:text-white">
-              GitHub
             </a>
             <AccountMenu />
           </div>
