@@ -6,18 +6,17 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
 	"net/http"
 	"net/mail"
 	"strings"
-	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
-	"github.com/jackc/pgx/v5/pgxpool"
+	"nexus-feed/backend/pkg/database"
+	"nexus-feed/backend/pkg/web"
 )
 
 const (
@@ -26,12 +25,12 @@ const (
 	minPasswordLength = 8
 	maxPasswordLength = 128
 	maxEmailLength    = 254
-	maxBodyBytes      = 4 << 10
 	requestTimeout    = 10 * time.Second
 )
 
 // Service serves the /api/auth/ endpoints.
 type Service struct {
+	db     *database.DB
 	store  *store
 	hasher *passwordHasher
 	logins *limiter
@@ -39,25 +38,17 @@ type Service struct {
 	signups *limiter
 	// decoyHash is checked for unknown emails so they take as long as wrong passwords.
 	decoyHash string
-	ready     atomic.Bool
 	handler   http.Handler
 }
 
-// New creates the service. With an empty databaseURL every endpoint answers 503.
-// It does not connect; call Run for that.
-func New(databaseURL string) (*Service, error) {
+// New creates the service. Every endpoint answers 503 until the database is ready.
+func New(db *database.DB) (*Service, error) {
 	s := &Service{
+		db:      db,
+		store:   &store{db: db},
 		hasher:  newPasswordHasher(4),
 		logins:  newLimiter(10, 15*time.Minute),
 		signups: newLimiter(60, time.Hour),
-	}
-	if databaseURL != "" {
-		pool, err := pgxpool.New(context.Background(), databaseURL)
-		if err != nil {
-			// The original error can contain the address, which includes the password.
-			return nil, errors.New("DATABASE_URL is not a valid PostgreSQL address")
-		}
-		s.store = &store{pool: pool}
 	}
 
 	decoyHash, err := s.hasher.hash(context.Background(), rand.Text())
@@ -71,41 +62,17 @@ func New(databaseURL string) (*Service, error) {
 	mux.HandleFunc("POST /api/auth/login", s.logIn)
 	mux.HandleFunc("POST /api/auth/logout", s.logOut)
 	mux.HandleFunc("GET /api/auth/me", s.me)
-	// Rejects state-changing requests that a browser sends on behalf of another site.
-	s.handler = http.NewCrossOriginProtection().Handler(mux)
+	s.handler = s.protect(mux)
 	return s, nil
 }
 
-// Run connects to the database, retrying until it works, then cleans up expired data hourly.
-// Market data does not depend on it, so a database outage never stops the server.
+// Run removes expired data every hour until ctx is canceled.
 func (s *Service) Run(ctx context.Context) {
-	if s.store == nil {
-		log.Println("[Auth] DATABASE_URL is not set. Accounts are switched off.")
-		return
-	}
-	defer s.store.pool.Close()
-
-	for delay := time.Second; ; delay = min(delay*2, time.Minute) {
-		err := s.store.migrate(ctx)
-		if err == nil {
-			break
-		}
-		log.Printf("[Auth] Database is not ready: %v. Retrying in %v.", err, delay)
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(delay):
-		}
-	}
-	s.ready.Store(true)
-	log.Println("[Auth] Database is ready. Accounts are switched on.")
-
 	ticker := time.NewTicker(time.Hour)
 	defer ticker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
-			s.ready.Store(false)
 			return
 		case <-ticker.C:
 			s.logins.purge()
@@ -118,14 +85,39 @@ func (s *Service) Run(ctx context.Context) {
 }
 
 func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Cache-Control", "no-store")
-	if !s.ready.Load() {
-		writeError(w, http.StatusServiceUnavailable, "Accounts are not available right now. Try again in a minute.")
-		return
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), requestTimeout)
-	defer cancel()
-	s.handler.ServeHTTP(w, r.WithContext(ctx))
+	s.handler.ServeHTTP(w, r)
+}
+
+// RequireUser serves next only to signed-in users.
+func (s *Service) RequireUser(next func(http.ResponseWriter, *http.Request, User)) http.Handler {
+	return s.protect(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		user, err := s.currentUser(r)
+		if errors.Is(err, errNotFound) {
+			web.Error(w, http.StatusUnauthorized, "Sign in to continue.")
+			return
+		}
+		if err != nil {
+			web.Fail(w, "find session", err)
+			return
+		}
+		next(w, r, user)
+	}))
+}
+
+// protect applies the rules shared by every endpoint that uses account data.
+func (s *Service) protect(next http.Handler) http.Handler {
+	// Rejects state-changing requests that a browser sends on behalf of another site.
+	next = http.NewCrossOriginProtection().Handler(next)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		if !s.db.Ready() {
+			web.Error(w, http.StatusServiceUnavailable, "Accounts are not available right now. Try again in a minute.")
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), requestTimeout)
+		defer cancel()
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
 }
 
 type credentials struct {
@@ -136,8 +128,7 @@ type credentials struct {
 // readCredentials parses the request body. On failure it writes the response and returns false.
 func readCredentials(w http.ResponseWriter, r *http.Request) (credentials, bool) {
 	var input credentials
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBodyBytes)).Decode(&input); err != nil {
-		writeError(w, http.StatusBadRequest, "The request could not be read.")
+	if !web.ReadJSON(w, r, &input) {
 		return credentials{}, false
 	}
 	input.Email = strings.ToLower(strings.TrimSpace(input.Email))
@@ -165,26 +156,26 @@ func (s *Service) signUp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if message := checkNewCredentials(input); message != "" {
-		writeError(w, http.StatusUnprocessableEntity, message)
+		web.Error(w, http.StatusUnprocessableEntity, message)
 		return
 	}
 	if !s.signups.allow("all") {
-		writeError(w, http.StatusTooManyRequests, "Too many new accounts right now. Try again later.")
+		web.Error(w, http.StatusTooManyRequests, "Too many new accounts right now. Try again later.")
 		return
 	}
 
 	passwordHash, err := s.hasher.hash(r.Context(), input.Password)
 	if err != nil {
-		s.fail(w, "hash password", err)
+		web.Fail(w, "hash password", err)
 		return
 	}
 	user, err := s.store.createUser(r.Context(), input.Email, passwordHash)
 	if errors.Is(err, errEmailTaken) {
-		writeError(w, http.StatusConflict, "This email already has an account. Sign in instead.")
+		web.Error(w, http.StatusConflict, "This email already has an account. Sign in instead.")
 		return
 	}
 	if err != nil {
-		s.fail(w, "create user", err)
+		web.Fail(w, "create user", err)
 		return
 	}
 	s.startSession(w, r, user, http.StatusCreated)
@@ -196,11 +187,11 @@ func (s *Service) logIn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(input.Email) > maxEmailLength || utf8.RuneCountInString(input.Password) > maxPasswordLength {
-		writeError(w, http.StatusUnauthorized, "Wrong email or password.")
+		web.Error(w, http.StatusUnauthorized, "Wrong email or password.")
 		return
 	}
 	if !s.logins.allow(input.Email) {
-		writeError(w, http.StatusTooManyRequests, "Too many attempts. Try again in 15 minutes.")
+		web.Error(w, http.StatusTooManyRequests, "Too many attempts. Try again in 15 minutes.")
 		return
 	}
 
@@ -209,16 +200,16 @@ func (s *Service) logIn(w http.ResponseWriter, r *http.Request) {
 	if errors.Is(err, errNotFound) {
 		passwordHash = s.decoyHash
 	} else if err != nil {
-		s.fail(w, "find user", err)
+		web.Fail(w, "find user", err)
 		return
 	}
 	matches, err := s.hasher.verify(r.Context(), input.Password, passwordHash)
 	if err != nil {
-		s.fail(w, "check password", err)
+		web.Fail(w, "check password", err)
 		return
 	}
 	if !known || !matches {
-		writeError(w, http.StatusUnauthorized, "Wrong email or password.")
+		web.Error(w, http.StatusUnauthorized, "Wrong email or password.")
 		return
 	}
 
@@ -229,7 +220,7 @@ func (s *Service) logIn(w http.ResponseWriter, r *http.Request) {
 func (s *Service) logOut(w http.ResponseWriter, r *http.Request) {
 	if cookie, err := r.Cookie(cookieName); err == nil {
 		if err := s.store.deleteSession(r.Context(), hashToken(cookie.Value)); err != nil {
-			s.fail(w, "delete session", err)
+			web.Fail(w, "delete session", err)
 			return
 		}
 	}
@@ -239,21 +230,25 @@ func (s *Service) logOut(w http.ResponseWriter, r *http.Request) {
 
 // me returns the signed-in user, or null for visitors.
 func (s *Service) me(w http.ResponseWriter, r *http.Request) {
-	cookie, err := r.Cookie(cookieName)
-	if err != nil {
-		writeUser(w, http.StatusOK, nil)
-		return
-	}
-	user, err := s.store.userBySession(r.Context(), hashToken(cookie.Value))
+	user, err := s.currentUser(r)
 	if errors.Is(err, errNotFound) {
 		writeUser(w, http.StatusOK, nil)
 		return
 	}
 	if err != nil {
-		s.fail(w, "find session", err)
+		web.Fail(w, "find session", err)
 		return
 	}
 	writeUser(w, http.StatusOK, &user)
+}
+
+// currentUser returns errNotFound for visitors.
+func (s *Service) currentUser(r *http.Request) (User, error) {
+	cookie, err := r.Cookie(cookieName)
+	if err != nil {
+		return User{}, errNotFound
+	}
+	return s.store.userBySession(r.Context(), hashToken(cookie.Value))
 }
 
 func (s *Service) startSession(w http.ResponseWriter, r *http.Request, user User, status int) {
@@ -262,7 +257,7 @@ func (s *Service) startSession(w http.ResponseWriter, r *http.Request, user User
 	token := base64.RawURLEncoding.EncodeToString(raw)
 
 	if err := s.store.createSession(r.Context(), hashToken(token), user.ID, time.Now().Add(sessionLifetime)); err != nil {
-		s.fail(w, "create session", err)
+		web.Fail(w, "create session", err)
 		return
 	}
 	setSessionCookie(w, token, int(sessionLifetime.Seconds()))
@@ -287,21 +282,6 @@ func setSessionCookie(w http.ResponseWriter, value string, maxAge int) {
 	})
 }
 
-func (s *Service) fail(w http.ResponseWriter, action string, err error) {
-	log.Printf("[Auth] Could not %s: %v", action, err)
-	writeError(w, http.StatusInternalServerError, "Something went wrong. Try again.")
-}
-
 func writeUser(w http.ResponseWriter, status int, user *User) {
-	writeJSON(w, status, map[string]*User{"user": user})
-}
-
-func writeError(w http.ResponseWriter, status int, message string) {
-	writeJSON(w, status, map[string]string{"error": message})
-}
-
-func writeJSON(w http.ResponseWriter, status int, body any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	json.NewEncoder(w).Encode(body)
+	web.JSON(w, status, map[string]*User{"user": user})
 }

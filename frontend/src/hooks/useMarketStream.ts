@@ -1,148 +1,42 @@
 'use client';
 
-import { useState, useEffect, useRef, useCallback } from 'react';
-import {
-  ArbitrageOpportunity,
-  ConsolidatedBook,
-  ConnectionStatus,
-  MarketSymbol,
-  PriceLevel,
-  WSMessage,
-} from '@/types/market';
-
-const WS_BASE_URL =
-  process.env.NEXT_PUBLIC_WS_URL ||
-  (typeof window !== 'undefined' && window.location.hostname !== 'localhost'
-    ? `ws://${window.location.hostname}:8080/ws`
-    : 'ws://localhost:8080/ws');
+import { useCallback, useState } from 'react';
+import { ArbitrageOpportunity, ConsolidatedBook, MarketSymbol, PriceLevel } from '@/types/market';
+import { useMarketSocket } from './useMarketSocket';
 
 /** Adds the cumulative volume up to each level. */
 function withTotals(levels: PriceLevel[] | undefined): PriceLevel[] {
-  if (!levels || levels.length === 0) return [];
-
   let runningTotal = 0;
-  return levels.map((lvl) => {
+  return (levels ?? []).map((lvl) => {
     runningTotal += lvl.quantity;
     return { ...lvl, total: runningTotal };
   });
 }
 
-/**
- * Connects to the backend WebSocket, subscribes to market data, and maintains real-time state.
- */
-export function useMarketStream(initialSymbol: MarketSymbol = 'BTC-USDT') {
-  const [activeSymbol, setActiveSymbolState] = useState<MarketSymbol>(initialSymbol);
-  const [connectionStatus, setConnectionStatus] = useState<ConnectionStatus>('CONNECTING');
+/** Streams one market's order book and the arbitrage alerts of every market. */
+export function useMarketStream(symbol: MarketSymbol) {
   const [book, setBook] = useState<ConsolidatedBook | null>(null);
   const [arbitrageOpportunities, setArbitrageOpportunities] = useState<ArbitrageOpportunity[]>([]);
   const [lastTickTime, setLastTickTime] = useState<number | null>(null);
 
-  const wsRef = useRef<WebSocket | null>(null);
-  const reconnectTimeoutRef = useRef<NodeJS.Timeout | null>(null);
-  const activeSymbolRef = useRef<MarketSymbol>(initialSymbol);
-
-  const setActiveSymbol = useCallback((symbol: MarketSymbol) => {
-    const previousSymbol = activeSymbolRef.current;
-    if (symbol === previousSymbol) return;
-    activeSymbolRef.current = symbol;
-    setActiveSymbolState(symbol);
-    // Never show the previous market's prices under the new market's name.
-    setBook(null);
-    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-      wsRef.current.send(JSON.stringify({ action: 'unsubscribe', symbol: previousSymbol }));
-      wsRef.current.send(JSON.stringify({ action: 'subscribe', symbol }));
+  const connectionStatus = useMarketSocket([symbol], (message) => {
+    if (message.type === 'book_update') {
+      const update = message.data as ConsolidatedBook;
+      if (update.symbol !== symbol) return;
+      setBook({ ...update, bids: withTotals(update.bids), asks: withTotals(update.asks) });
+      setLastTickTime(Date.now());
+    } else if (message.type === 'arbitrage') {
+      setArbitrageOpportunities((prev) => [message.data as ArbitrageOpportunity, ...prev].slice(0, 50));
     }
-  }, []);
+  });
 
-  const clearArbitrageHistory = useCallback(() => {
-    setArbitrageOpportunities([]);
-  }, []);
-
-  useEffect(() => {
-    let isComponentMounted = true;
-
-    function connect() {
-      if (!isComponentMounted) return;
-      setConnectionStatus('CONNECTING');
-
-      const ws = new WebSocket(WS_BASE_URL);
-      wsRef.current = ws;
-
-      ws.onopen = () => {
-        if (!isComponentMounted) {
-          ws.close();
-          return;
-        }
-        setConnectionStatus('CONNECTED');
-        ws.send(
-          JSON.stringify({
-            action: 'subscribe',
-            symbol: activeSymbolRef.current,
-          })
-        );
-      };
-
-      ws.onmessage = (event) => {
-        if (!isComponentMounted) return;
-
-        try {
-          const rawLines = event.data.toString().split('\n');
-
-          for (const line of rawLines) {
-            if (!line.trim()) continue;
-            const msg: WSMessage = JSON.parse(line);
-
-            if (msg.type === 'book_update') {
-              const bookData = msg.data as ConsolidatedBook;
-              if (activeSymbolRef.current === 'ALL' || bookData.symbol === activeSymbolRef.current) {
-                setBook({
-                  ...bookData,
-                  bids: withTotals(bookData.bids),
-                  asks: withTotals(bookData.asks),
-                });
-                setLastTickTime(Date.now());
-              }
-            } else if (msg.type === 'arbitrage') {
-              const arbData = msg.data as ArbitrageOpportunity;
-              setArbitrageOpportunities((prev) => [arbData, ...prev].slice(0, 50));
-            }
-          }
-        } catch (err) {
-          console.error('[useMarketStream] Failed to parse WebSocket frame:', err);
-        }
-      };
-
-      ws.onerror = () => {
-        setConnectionStatus('ERROR');
-      };
-
-      ws.onclose = () => {
-        if (!isComponentMounted) return;
-        setConnectionStatus('DISCONNECTED');
-
-        reconnectTimeoutRef.current = setTimeout(() => {
-          connect();
-        }, 2500);
-      };
-    }
-
-    connect();
-
-    return () => {
-      isComponentMounted = false;
-      if (reconnectTimeoutRef.current) clearTimeout(reconnectTimeoutRef.current);
-      if (wsRef.current) {
-        wsRef.current.close();
-      }
-    };
-  }, []);
+  const clearArbitrageHistory = useCallback(() => setArbitrageOpportunities([]), []);
 
   return {
-    book,
+    // Never show the previous market's prices under the new market's name.
+    book: book?.symbol === symbol ? book : null,
     arbitrageOpportunities,
     connectionStatus,
-    activeSymbol,
-    setActiveSymbol,
     clearArbitrageHistory,
     lastTickTime,
   };

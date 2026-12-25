@@ -54,7 +54,7 @@ export default function AuthPage({ action }: { action: AuthAction }) {
 
   // Covers both a successful sign-in and opening this page while already signed in.
   useEffect(() => {
-    if (user) router.replace('/terminal');
+    if (user) router.replace('/dashboard');
   }, [user, router]);
 
   const handleSubmit = (event: React.FormEvent<HTMLFormElement>) => {

@@ -73,7 +73,7 @@ export default function OrderBook({ book }: OrderBookProps) {
           <h2 className="text-xs font-bold uppercase tracking-wider text-white">
             Consolidated Order Book (L2)
           </h2>
-          <span className="text-[10px] bg-gray-800 text-gray-400 px-1.5 py-0.5 rounded font-mono font-semibold">
+          <span className="hidden sm:inline text-[10px] bg-gray-800 text-gray-400 px-1.5 py-0.5 rounded font-mono font-semibold">
             {book.symbol}
           </span>
         </div>
@@ -138,7 +138,7 @@ export default function OrderBook({ book }: OrderBookProps) {
           <span className="text-base font-bold text-white tracking-tight">
             ${formatPrice(book.mid_price)}
           </span>
-          <span className="text-[10px] text-gray-400 uppercase">Mid Price</span>
+          <span className="hidden sm:inline text-[10px] text-gray-400 uppercase">Mid Price</span>
         </div>
 
         <div className="flex items-center gap-3 text-[11px]">

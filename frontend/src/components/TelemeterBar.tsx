@@ -42,9 +42,9 @@ export default function TelemetryBar() {
 
   return (
     <div className="bg-[#080B10] border-b border-gray-800/80 px-4 py-1.5 font-mono text-xs text-gray-300">
-      <div className="max-w-[1920px] mx-auto flex flex-wrap items-center justify-between gap-4">
+      <div className="max-w-[1920px] mx-auto flex items-center justify-between gap-6 overflow-x-auto whitespace-nowrap">
         {/* Left: Metrics */}
-        <div className="flex flex-wrap items-center gap-6">
+        <div className="flex items-center gap-6">
           {/* Throughput */}
           <div className="flex items-center gap-2">
             <Activity className="w-3.5 h-3.5 text-cyan-400" />
