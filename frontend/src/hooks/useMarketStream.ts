@@ -56,6 +56,8 @@ export function useMarketStream(initialSymbol: MarketSymbol = 'BTC-USDT') {
 
   const setActiveSymbol = useCallback((symbol: MarketSymbol) => {
     setActiveSymbolState(symbol);
+    // Never show the previous market's prices under the new market's name.
+    setBook(null);
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
       wsRef.current.send(
         JSON.stringify({
