@@ -2,6 +2,7 @@
 
 import React from 'react';
 import Link from 'next/link';
+import AccountMenu from '@/components/account/AccountMenu';
 import { ConnectionStatus, ConsolidatedBook, MarketSymbol } from '@/types/market';
 import { Radio, Zap } from 'lucide-react';
 
@@ -150,6 +151,8 @@ export default function Header({
             />
             <span>{connectionStatus}</span>
           </div>
+
+          <AccountMenu />
 
         </div>
 

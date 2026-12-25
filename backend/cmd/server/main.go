@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"nexus-feed/backend/pkg/auth"
 	"nexus-feed/backend/pkg/conflation"
 	"nexus-feed/backend/pkg/engine"
 	"nexus-feed/backend/pkg/ingestion"
@@ -68,8 +69,20 @@ func main() {
 	go coinbaseAdapter.Start(ctx)
 	log.Printf("[Ingestion] Live feeds active for Binance & Coinbase. Symbols: %v\n", symbols)
 
-	// 5. Configure HTTP & WebSocket routes
+	// 5. Accounts connect in the background so market data never waits for the database
+	accounts, err := auth.New(os.Getenv("DATABASE_URL"))
+	if err != nil {
+		log.Fatalf("[Auth] %v", err)
+	}
+	accountsDone := make(chan struct{})
+	go func() {
+		defer close(accountsDone)
+		accounts.Run(ctx)
+	}()
+
+	// 6. Configure HTTP & WebSocket routes
 	mux := http.NewServeMux()
+	mux.Handle("/api/auth/", accounts)
 
 	mux.HandleFunc("/ws", func(w http.ResponseWriter, r *http.Request) {
 		wsHub.ServeWS(w, r)
@@ -139,6 +152,11 @@ func main() {
 
 	// Global CORS handler
 	corsHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Market data is public to every site, but accounts are not.
+		if strings.HasPrefix(r.URL.Path, "/api/auth/") {
+			mux.ServeHTTP(w, r)
+			return
+		}
 		w.Header().Set("Access-Control-Allow-Origin", "*")
 		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
 		w.Header().Set("Access-Control-Allow-Headers", "*")
@@ -180,14 +198,15 @@ func main() {
 	<-quit
 	log.Println("\n[Server] Shutdown signal received. Gracefully terminating all components...")
 
-	cancel()
-
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer shutdownCancel()
 
+	// Finish open requests before stopping the parts they use.
 	if err := server.Shutdown(shutdownCtx); err != nil {
 		log.Printf("[Server] Server forced to shutdown: %v\n", err)
 	}
+	cancel()
+	<-accountsDone
 
 	log.Println("[Server] Nexus-Feed shutdown complete. Bye!")
 }
