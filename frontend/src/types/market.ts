@@ -41,13 +41,14 @@ export interface ConsolidatedBook {
   bids: PriceLevel[];         // Sorted descending (highest bid first)
   asks: PriceLevel[];         // Sorted ascending (lowest ask first)
   last_updated: string;       // Timestamp string from Go time.Time
+  best_route?: ArbitrageOpportunity; // Best cross-exchange trade right now, even at a loss
 }
 
 
 /**
  * Cross-Exchange Arbitrage Opportunity.
  * Corresponds to types.ArbitrageOpportunity in Go.
- * Emitted when BestBid(Exchange A) > BestAsk(Exchange B).
+ * Emitted as an alert only when it is still profitable after both taker fees.
  */
 export interface ArbitrageOpportunity {
   symbol: string;             // Market pair (e.g. "BTC-USDT")
@@ -55,8 +56,10 @@ export interface ArbitrageOpportunity {
   sell_exchange: string;      // Exchange with higher bid (where we sell high)
   buy_price: number;          // Ask price on buy exchange
   sell_price: number;         // Bid price on sell exchange
-  spread_margin: number;      // Net price difference (sell_price - buy_price)
-  profit_pct: number;         // Net profit percentage before fees
+  spread_margin: number;      // Price difference before fees (sell_price - buy_price)
+  gross_pct: number;          // Profit percentage before fees
+  fees_pct: number;           // Percentage points lost to both taker fees
+  profit_pct: number;         // Net profit percentage after fees
   volume_available: number;   // Max volume executable at top-of-book
   timestamp: string;          // Detection timestamp (ISO string)
 }

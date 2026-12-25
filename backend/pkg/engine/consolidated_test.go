@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"math"
 	"sync"
 	"testing"
 
@@ -18,7 +19,7 @@ func quote(exchange string, bid, bidQty, ask, askQty float64) types.BookUpdate {
 }
 
 func TestSnapshotReplacesOldPrices(t *testing.T) {
-	cb := NewConsolidatedOrderBook("BTC-USDT")
+	cb := NewConsolidatedOrderBook("BTC-USDT", nil)
 	cb.ApplyUpdate(quote("binance", 100, 1, 101, 1))
 	cb.ApplyUpdate(quote("coinbase", 100, 1, 101, 1))
 
@@ -38,7 +39,7 @@ func TestSnapshotReplacesOldPrices(t *testing.T) {
 }
 
 func TestSamePriceKeepsBothExchanges(t *testing.T) {
-	cb := NewConsolidatedOrderBook("BTC-USDT")
+	cb := NewConsolidatedOrderBook("BTC-USDT", nil)
 	cb.ApplyUpdate(quote("binance", 100, 2, 101, 1))
 	book, _ := cb.ApplyUpdate(quote("coinbase", 100, 3, 101, 1))
 
@@ -58,7 +59,7 @@ func TestSamePriceKeepsBothExchanges(t *testing.T) {
 }
 
 func TestDetectsRealArbitrage(t *testing.T) {
-	cb := NewConsolidatedOrderBook("BTC-USDT")
+	cb := NewConsolidatedOrderBook("BTC-USDT", nil)
 	cb.ApplyUpdate(quote("binance", 99, 1, 100, 5))
 	_, arb := cb.ApplyUpdate(quote("coinbase", 102, 2, 103, 1))
 
@@ -72,7 +73,7 @@ func TestDetectsRealArbitrage(t *testing.T) {
 }
 
 func TestEmptySnapshotRemovesDisconnectedExchange(t *testing.T) {
-	cb := NewConsolidatedOrderBook("BTC-USDT")
+	cb := NewConsolidatedOrderBook("BTC-USDT", nil)
 	cb.ApplyUpdate(quote("binance", 99, 1, 100, 1))
 	cb.ApplyUpdate(quote("coinbase", 102, 1, 103, 1))
 
@@ -90,7 +91,7 @@ func TestEmptySnapshotRemovesDisconnectedExchange(t *testing.T) {
 }
 
 func TestDeltaChangesOnlyListedLevels(t *testing.T) {
-	cb := NewConsolidatedOrderBook("BTC-USDT")
+	cb := NewConsolidatedOrderBook("BTC-USDT", nil)
 	cb.ApplyUpdate(types.BookUpdate{
 		Kind:     types.UpdateSnapshot,
 		Exchange: "binance",
@@ -107,9 +108,44 @@ func TestDeltaChangesOnlyListedLevels(t *testing.T) {
 	}
 }
 
+func TestArbitrageMustBeatFees(t *testing.T) {
+	fees := TakerFees{"binance": 0.01, "coinbase": 0.02}
+	tests := []struct {
+		name          string
+		coinbaseBid   float64
+		wantAlert     bool
+		wantProfitPct float64
+	}{
+		// Buying at 100 costs 101 with fees. Selling returns 98% of the bid.
+		{"gap smaller than fees", 102, false, (99.96 - 101) / 101 * 100},
+		{"gap larger than fees", 105, true, (102.9 - 101) / 101 * 100},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cb := NewConsolidatedOrderBook("BTC-USDT", fees)
+			cb.ApplyUpdate(quote("binance", 99, 1, 100, 1))
+			book, arb := cb.ApplyUpdate(quote("coinbase", tt.coinbaseBid, 1, 110, 1))
+
+			if (arb != nil) != tt.wantAlert {
+				t.Errorf("alert = %+v, want alert: %v", arb, tt.wantAlert)
+			}
+			route := book.BestRoute
+			if route == nil || route.BuyExchange != "binance" || route.SellExchange != "coinbase" {
+				t.Fatalf("best route = %+v, want binance to coinbase", route)
+			}
+			if math.Abs(route.ProfitPct-tt.wantProfitPct) > 1e-9 {
+				t.Errorf("profit = %v%%, want %v%%", route.ProfitPct, tt.wantProfitPct)
+			}
+			if math.Abs(route.GrossPct-route.FeesPct-route.ProfitPct) > 1e-9 {
+				t.Errorf("gross - fees != net: %+v", route)
+			}
+		})
+	}
+}
+
 // Run with -race: the HTTP handlers read a book while the dispatcher writes to it.
 func TestConcurrentReadsAndWrites(t *testing.T) {
-	cb := NewConsolidatedOrderBook("BTC-USDT")
+	cb := NewConsolidatedOrderBook("BTC-USDT", nil)
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {

@@ -27,13 +27,22 @@ function renderExchangeTag(name: string) {
 const formatMoney = (val: number) =>
   val.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
+const formatPct = (val: number) => `${val >= 0 ? '+' : ''}${val.toFixed(3)}%`;
+
+const formatSignedMoney = (val: number) => `${val >= 0 ? '+' : '-'}$${formatMoney(Math.abs(val))}`;
+
 export default function ArbitrageRadar({
   opportunities,
   book,
   onClearHistory,
 }: ArbitrageRadarProps) {
   const [simCapital, setSimCapital] = useState<number>(10000);
-  const latestOpp = opportunities[0] || null;
+  const route = book?.best_route;
+  const isProfitable = !!route && route.profit_pct > 0;
+  const netColor = isProfitable ? 'text-emerald-400' : 'text-rose-400';
+  // A trade cannot be larger than the quantity offered at the best prices.
+  const tradeSize = route ? Math.min(simCapital, route.volume_available * route.buy_price) : 0;
+  const netResult = route ? tradeSize * (route.profit_pct / 100) : 0;
 
   return (
     <div className="bg-[#0B0E14] border border-gray-800/80 rounded-xl overflow-hidden flex flex-col font-mono shadow-xl">
@@ -66,7 +75,7 @@ export default function ArbitrageRadar({
         <div className="flex items-center justify-between gap-4 mb-2">
           <div className="flex items-center gap-1.5 text-xs text-gray-300 font-semibold">
             <Calculator className="w-3.5 h-3.5 text-emerald-400" />
-            <span>Instant Execution Simulator</span>
+            <span>Best Route Right Now</span>
           </div>
 
           <div className="flex items-center gap-1.5 text-xs">
@@ -81,35 +90,46 @@ export default function ArbitrageRadar({
           </div>
         </div>
 
-        {latestOpp ? (
-          <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-lg bg-emerald-950/30 border border-emerald-800/40 text-xs">
-            <div>
-              <span className="text-[10px] text-gray-400 uppercase">Route: </span>
+        {route ? (
+          <div className="p-2.5 rounded-lg bg-gray-900/40 border border-gray-800 text-xs flex flex-col gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="font-semibold text-white">
-                Buy {renderExchangeTag(latestOpp.buy_exchange)} ➔ Sell{' '}
-                {renderExchangeTag(latestOpp.sell_exchange)}
+                Buy {renderExchangeTag(route.buy_exchange)} ➔ Sell{' '}
+                {renderExchangeTag(route.sell_exchange)}
+              </span>
+              <span className={`font-bold ${netColor}`}>
+                {isProfitable ? 'Profitable after fees' : 'Not profitable after fees'}
               </span>
             </div>
 
-            <div className="flex items-center gap-4">
+            <div className="grid grid-cols-4 gap-2 text-[11px]">
               <div>
-                <span className="text-[10px] text-gray-400 uppercase">Margin: </span>
-                <span className="text-emerald-400 font-bold">
-                  +{latestOpp.profit_pct.toFixed(3)}%
-                </span>
+                <span className="text-[10px] text-gray-500 block">PRICE GAP</span>
+                <span className="text-gray-200 font-semibold">{formatPct(route.gross_pct)}</span>
               </div>
-              <div className="h-4 w-px bg-emerald-800/50" />
               <div>
-                <span className="text-[10px] text-gray-400 uppercase">Est. Gross Profit: </span>
-                <span className="text-emerald-300 font-bold text-sm">
-                  +${formatMoney(simCapital * (latestOpp.profit_pct / 100))}
-                </span>
+                <span className="text-[10px] text-gray-500 block">FEES</span>
+                <span className="text-gray-200 font-semibold">{formatPct(-route.fees_pct)}</span>
+              </div>
+              <div>
+                <span className="text-[10px] text-gray-500 block">NET</span>
+                <span className={`font-bold ${netColor}`}>{formatPct(route.profit_pct)}</span>
+              </div>
+              <div className="text-right">
+                <span className="text-[10px] text-gray-500 block">EST. RESULT</span>
+                <span className={`font-bold ${netColor}`}>{formatSignedMoney(netResult)}</span>
               </div>
             </div>
+
+            {tradeSize < simCapital && (
+              <span className="text-[10px] text-amber-400">
+                Only ${formatMoney(tradeSize)} is available at these prices.
+              </span>
+            )}
           </div>
         ) : (
           <div className="p-2.5 rounded-lg bg-gray-900/40 border border-gray-800 text-xs text-gray-500 text-center">
-            Monitoring cross-exchange books for spread margin opportunities...
+            Waiting for prices from two exchanges...
           </div>
         )}
       </div>
@@ -121,7 +141,7 @@ export default function ArbitrageRadar({
             <TrendingUp className="w-6 h-6 text-gray-600 animate-pulse" />
             <span>Scanning for cross-exchange price divergences...</span>
             <span className="text-[10px] text-gray-600">
-              Triggers when Bid(Exchange A) &gt; Ask(Exchange B)
+              Alerts only when the price gap is larger than both taker fees
             </span>
           </div>
         ) : (
@@ -162,7 +182,7 @@ export default function ArbitrageRadar({
                     <span className="text-gray-200 font-semibold">${formatMoney(opp.sell_price)}</span>
                   </div>
                   <div className="text-right">
-                    <span className="text-[10px] text-gray-500 block">SPREAD MARGIN</span>
+                    <span className="text-[10px] text-gray-500 block">GAP BEFORE FEES</span>
                     <span className="text-emerald-400 font-semibold">+${formatMoney(opp.spread_margin)}</span>
                   </div>
                 </div>

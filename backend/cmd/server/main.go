@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -17,6 +18,19 @@ import (
 	"nexus-feed/backend/pkg/ingestion"
 	"nexus-feed/backend/pkg/stream"
 )
+
+// takerFee reads a fee in basis points from the environment and returns it as a fraction.
+func takerFee(envName string, defaultBps float64) float64 {
+	bps := defaultBps
+	if raw := os.Getenv(envName); raw != "" {
+		parsed, err := strconv.ParseFloat(raw, 64)
+		if err != nil || !(parsed >= 0 && parsed < 10000) {
+			log.Fatalf("[Config] %s must be a number of basis points from 0 to 9999, got %q", envName, raw)
+		}
+		bps = parsed
+	}
+	return bps / 10000
+}
 
 func main() {
 	log.Println("==========================================================")
@@ -37,7 +51,11 @@ func main() {
 	log.Println("[Conflation] Conflation Engine active (50ms / 20 FPS flush interval).")
 
 	// 3. Initialize Engine Dispatcher with 64K queue
-	dispatcher := engine.NewDispatcher(65536, conflator.Push)
+	fees := engine.TakerFees{
+		"binance":  takerFee("BINANCE_TAKER_FEE_BPS", 10),
+		"coinbase": takerFee("COINBASE_TAKER_FEE_BPS", 60),
+	}
+	dispatcher := engine.NewDispatcher(65536, fees, conflator.Push)
 	go dispatcher.Start(ctx)
 	log.Println("[Engine] Dispatcher and Consolidated SkipList Books active.")
 

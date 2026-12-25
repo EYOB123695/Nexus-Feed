@@ -55,16 +55,22 @@ type ConsolidatedBook struct {
 	Bids        []PriceLevel `json:"bids"`
 	Asks        []PriceLevel `json:"asks"`
 	LastUpdated time.Time    `json:"last_updated"`
+	// BestRoute is the best cross-exchange trade right now, even when it loses money.
+	BestRoute *ArbitrageOpportunity `json:"best_route,omitempty"`
 }
 
+// ArbitrageOpportunity describes buying on one exchange and selling on another at the
+// current best prices, assuming both orders pay the taker fee.
 type ArbitrageOpportunity struct {
 	Symbol          string    `json:"symbol"`
 	BuyExchange     string    `json:"buy_exchange"`
 	SellExchange    string    `json:"sell_exchange"`
 	BuyPrice        float64   `json:"buy_price"`
 	SellPrice       float64   `json:"sell_price"`
-	SpreadMargin    float64   `json:"spread_margin"`
-	ProfitPct       float64   `json:"profit_pct"`
+	SpreadMargin    float64   `json:"spread_margin"` // SellPrice - BuyPrice, before fees
+	GrossPct        float64   `json:"gross_pct"`     // percent of the buy price, before fees
+	FeesPct         float64   `json:"fees_pct"`      // GrossPct - ProfitPct
+	ProfitPct       float64   `json:"profit_pct"`    // percent of the total cost, after fees
 	VolumeAvailable float64   `json:"volume_available"`
 	Timestamp       time.Time `json:"timestamp"`
 }

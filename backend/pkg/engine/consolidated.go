@@ -8,10 +8,14 @@ import (
 	"nexus-feed/backend/pkg/types"
 )
 
+// TakerFees maps an exchange to its taker fee as a fraction (0.001 is 0.1%).
+type TakerFees map[string]float64
+
 // ConsolidatedOrderBook aggregates order books across multiple exchanges for a single symbol.
 // The dispatcher goroutine writes to it while HTTP handlers read it, so mu guards every field below it.
 type ConsolidatedOrderBook struct {
 	Symbol string
+	fees   TakerFees
 
 	mu          sync.RWMutex
 	books       map[string]*OrderBook
@@ -21,9 +25,10 @@ type ConsolidatedOrderBook struct {
 }
 
 // NewConsolidatedOrderBook creates a new consolidated order book for a symbol.
-func NewConsolidatedOrderBook(symbol string) *ConsolidatedOrderBook {
+func NewConsolidatedOrderBook(symbol string, fees TakerFees) *ConsolidatedOrderBook {
 	return &ConsolidatedOrderBook{
 		Symbol:      symbol,
+		fees:        fees,
 		books:       make(map[string]*OrderBook),
 		globalBids:  NewSkipList(false), // Descending for Bids (Global Best Bid at head)
 		globalAsks:  NewSkipList(true),  // Ascending for Asks (Global Best Ask at head)
@@ -42,7 +47,7 @@ func (cb *ConsolidatedOrderBook) exchangeBook(exchange string) *OrderBook {
 }
 
 // ApplyUpdate applies one exchange update to that exchange's book and to the global book,
-// then returns the resulting view and any arbitrage between exchanges.
+// then returns the resulting view and any arbitrage that is still profitable after fees.
 func (cb *ConsolidatedOrderBook) ApplyUpdate(update types.BookUpdate) (types.ConsolidatedBook, *types.ArbitrageOpportunity) {
 	cb.mu.Lock()
 	defer cb.mu.Unlock()
@@ -72,7 +77,11 @@ func (cb *ConsolidatedOrderBook) ApplyUpdate(update types.BookUpdate) (types.Con
 		cb.globalAsks.Set(lvl, update.Exchange, updatedAtMicros)
 	}
 
-	return cb.snapshot(20), cb.detectArbitrage()
+	view := cb.snapshot(20)
+	if view.BestRoute != nil && view.BestRoute.ProfitPct > 0 {
+		return view, view.BestRoute
+	}
+	return view, nil
 }
 
 // clearSide removes every level held by one exchange from a side of the global book.
@@ -96,59 +105,47 @@ func (cb *ConsolidatedOrderBook) ActiveExchanges() []string {
 	return active
 }
 
-// detectArbitrage scans top-of-book across all registered exchanges to find crossed markets.
+// bestRoute returns the most profitable way to buy on one exchange and sell on another after fees,
+// or nil when no two exchanges have the needed prices. The profit can be negative.
 // Callers must hold mu.
-func (cb *ConsolidatedOrderBook) detectArbitrage() *types.ArbitrageOpportunity {
-	if len(cb.books) < 2 {
-		return nil
-	}
+func (cb *ConsolidatedOrderBook) bestRoute() *types.ArbitrageOpportunity {
+	var best *types.ArbitrageOpportunity
 
-	var bestBuyExchange string
-	var lowestAskPrice float64 = math.MaxFloat64
-	var lowestAskQty float64
-
-	var bestSellExchange string
-	var highestBidPrice float64 = 0.0
-	var highestBidQty float64
-
-	for exName, book := range cb.books {
-		bidPrice, bidQty := book.GetBestBid()
-		askPrice, askQty := book.GetBestAsk()
-
-		if bidPrice > highestBidPrice {
-			highestBidPrice = bidPrice
-			highestBidQty = bidQty
-			bestSellExchange = exName
+	for buyExchange, buyBook := range cb.books {
+		ask, askQty := buyBook.GetBestAsk()
+		if ask <= 0 {
+			continue
 		}
+		for sellExchange, sellBook := range cb.books {
+			bid, bidQty := sellBook.GetBestBid()
+			if sellExchange == buyExchange || bid <= 0 {
+				continue
+			}
 
-		if askPrice > 0 && askPrice < lowestAskPrice {
-			lowestAskPrice = askPrice
-			lowestAskQty = askQty
-			bestBuyExchange = exName
-		}
-	}
+			cost := ask * (1 + cb.fees[buyExchange])
+			proceeds := bid * (1 - cb.fees[sellExchange])
+			netPct := (proceeds - cost) / cost * 100
+			if best != nil && netPct <= best.ProfitPct {
+				continue
+			}
 
-	if highestBidPrice > 0 && lowestAskPrice < math.MaxFloat64 && bestSellExchange != bestBuyExchange {
-		if highestBidPrice > lowestAskPrice {
-			spreadMargin := highestBidPrice - lowestAskPrice
-			profitPct := (spreadMargin / lowestAskPrice) * 100.0
-			volumeAvail := math.Min(highestBidQty, lowestAskQty)
-
-			return &types.ArbitrageOpportunity{
+			grossPct := (bid - ask) / ask * 100
+			best = &types.ArbitrageOpportunity{
 				Symbol:          cb.Symbol,
-				BuyExchange:     bestBuyExchange,
-				SellExchange:    bestSellExchange,
-				BuyPrice:        lowestAskPrice,
-				SellPrice:       highestBidPrice,
-				SpreadMargin:    spreadMargin,
-				ProfitPct:       profitPct,
-				VolumeAvailable: volumeAvail,
+				BuyExchange:     buyExchange,
+				SellExchange:    sellExchange,
+				BuyPrice:        ask,
+				SellPrice:       bid,
+				SpreadMargin:    bid - ask,
+				GrossPct:        grossPct,
+				FeesPct:         grossPct - netPct,
+				ProfitPct:       netPct,
+				VolumeAvailable: math.Min(bidQty, askQty),
 				Timestamp:       cb.lastUpdated,
 			}
 		}
 	}
-
-	return nil
+	return best
 }
 
 // GetSnapshot generates a ConsolidatedBook snapshot with the specified depth of bids and asks.
@@ -186,5 +183,6 @@ func (cb *ConsolidatedOrderBook) snapshot(depth int) types.ConsolidatedBook {
 		Bids:        cb.globalBids.GetTopK(depth),
 		Asks:        cb.globalAsks.GetTopK(depth),
 		LastUpdated: cb.lastUpdated,
+		BestRoute:   cb.bestRoute(),
 	}
 }
