@@ -35,6 +35,9 @@ type Preferences struct {
 
 // Service serves /api/me/preferences.
 type Service struct {
+	// OnSave is called after a user's settings change. Set it before serving requests.
+	OnSave func(userID int64, saved Preferences)
+
 	db       *database.DB
 	symbols  []string
 	defaults Preferences
@@ -78,6 +81,9 @@ func (s *Service) Put(w http.ResponseWriter, r *http.Request, user auth.User) {
 	if err != nil {
 		web.Fail(w, "save preferences", err)
 		return
+	}
+	if s.OnSave != nil {
+		s.OnSave(user.ID, p)
 	}
 	web.JSON(w, http.StatusOK, p)
 }

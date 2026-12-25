@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"nexus-feed/backend/pkg/alerts"
 	"nexus-feed/backend/pkg/auth"
 	"nexus-feed/backend/pkg/candles"
 	"nexus-feed/backend/pkg/conflation"
@@ -56,25 +57,14 @@ func main() {
 	go conflator.Start(ctx)
 	log.Println("[Conflation] Conflation Engine active (50ms / 20 FPS flush interval).")
 
-	// 3. Initialize Engine Dispatcher with 64K queue
+	// 3. Choose the markets and the fees used for visitors
+	symbols := []string{"BTC-USDT", "ETH-USDT", "SOL-USDT"}
 	fees := engine.TakerFees{
 		"binance":  takerFee("BINANCE_TAKER_FEE_BPS", 10),
 		"coinbase": takerFee("COINBASE_TAKER_FEE_BPS", 60),
 	}
-	dispatcher := engine.NewDispatcher(65536, fees, conflator.Push)
-	go dispatcher.Start(ctx)
-	log.Println("[Engine] Dispatcher and Consolidated SkipList Books active.")
 
-	// 4. Start live exchange feeds
-	symbols := []string{"BTC-USDT", "ETH-USDT", "SOL-USDT"}
-	binanceAdapter := ingestion.NewBinanceAdapter(symbols, dispatcher, conflator.PushTrade)
-	coinbaseAdapter := ingestion.NewCoinbaseAdapter(symbols, dispatcher, conflator.PushTrade)
-
-	go binanceAdapter.Start(ctx)
-	go coinbaseAdapter.Start(ctx)
-	log.Printf("[Ingestion] Live feeds active for Binance & Coinbase. Symbols: %v\n", symbols)
-
-	// 5. Accounts connect in the background so market data never waits for the database
+	// 4. Prepare accounts. They connect later, so market data never waits for the database
 	db, err := database.Open(os.Getenv("DATABASE_URL"))
 	if err != nil {
 		log.Fatalf("[Database] %v", err)
@@ -84,18 +74,42 @@ func main() {
 		log.Fatalf("[Auth] %v", err)
 	}
 	userPreferences := preferences.New(db, symbols, fees)
+	userAlerts := alerts.New(db, symbols, userPreferences)
+
+	// 5. Initialize Engine Dispatcher with 64K queue
+	dispatcher := engine.NewDispatcher(65536, fees, func(book types.ConsolidatedBook, arb *types.ArbitrageOpportunity) {
+		conflator.Push(book, arb)
+		userAlerts.Check(book)
+	})
+	go dispatcher.Start(ctx)
+	log.Println("[Engine] Dispatcher and Consolidated SkipList Books active.")
+
+	// 6. Start live exchange feeds
+	binanceAdapter := ingestion.NewBinanceAdapter(symbols, dispatcher, conflator.PushTrade)
+	coinbaseAdapter := ingestion.NewCoinbaseAdapter(symbols, dispatcher, conflator.PushTrade)
+
+	go binanceAdapter.Start(ctx)
+	go coinbaseAdapter.Start(ctx)
+	log.Printf("[Ingestion] Live feeds active for Binance & Coinbase. Symbols: %v\n", symbols)
+
+	// 7. Connect to the database in the background
 	databaseDone := make(chan struct{})
 	go func() {
 		defer close(databaseDone)
-		db.Run(ctx, accounts.Run)
+		db.Run(ctx, func(ctx context.Context) {
+			go accounts.Run(ctx)
+			userAlerts.Run(ctx)
+		})
 	}()
 
-	// 6. Configure HTTP & WebSocket routes
+	// 8. Configure HTTP & WebSocket routes
 	mux := http.NewServeMux()
 	mux.Handle("/api/auth/", accounts)
 	mux.Handle("GET /api/me/preferences", accounts.RequireUser(userPreferences.Get))
 	mux.Handle("PUT /api/me/preferences", accounts.RequireUser(userPreferences.Put))
-
+	mux.Handle("GET /api/me/alerts", accounts.RequireUser(userAlerts.List))
+	mux.Handle("POST /api/me/alerts", accounts.RequireUser(userAlerts.Create))
+	mux.Handle("DELETE /api/me/alerts/{id}", accounts.RequireUser(userAlerts.Delete))
 	mux.Handle("GET /api/candles", candles.New(symbols))
 	mux.HandleFunc("GET /api/trades", func(w http.ResponseWriter, r *http.Request) {
 		web.JSON(w, http.StatusOK, wsHub.RecentTrades(r.URL.Query().Get("symbol")))

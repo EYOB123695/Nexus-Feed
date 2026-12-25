@@ -3,7 +3,7 @@ import { FeesBps } from './preferences';
 
 /**
  * The most profitable way to buy on one exchange and sell on another with the given fees.
- * Uses the same formula as bestRoute in the Go engine, which only knows the server's fees.
+ * Uses the same formula as BestRoute in the Go engine, which only knows the server's fees.
  */
 export function bestRoute(book: ConsolidatedBook, feesBps: FeesBps): ArbitrageOpportunity | undefined {
   const fee = (exchange: string) => (feesBps[exchange as keyof FeesBps] ?? 0) / 10000;
