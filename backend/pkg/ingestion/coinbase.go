@@ -86,6 +86,7 @@ func (c *CoinbaseAdapter) connectAndStream(ctx context.Context) error {
 	for _, sym := range c.symbols {
 		productIDs = append(productIDs, c.toCoinbaseProductID(sym))
 	}
+	productIDs = append(productIDs, usdtProductID)
 
 	subMsg := coinbaseSubscriptionMessage{
 		Type:       "subscribe",
@@ -98,6 +99,7 @@ func (c *CoinbaseAdapter) connectAndStream(ctx context.Context) error {
 	}
 
 	log.Printf("[Coinbase] Connected successfully. Subscribed to: %v", productIDs)
+	converter := newUSDTConverter()
 
 	for {
 		select {
@@ -133,7 +135,7 @@ func (c *CoinbaseAdapter) connectAndStream(ctx context.Context) error {
 			}
 
 			// The ticker channel carries the full current top of book, so it replaces the last one.
-			c.dispatcher.Submit(types.BookUpdate{
+			quote := types.BookUpdate{
 				Kind:            types.UpdateSnapshot,
 				Exchange:        "coinbase",
 				Symbol:          c.normalizeSymbol(event.ProductID),
@@ -141,7 +143,15 @@ func (c *CoinbaseAdapter) connectAndStream(ctx context.Context) error {
 				Asks:            asks,
 				Timestamp:       timestamp,
 				IngestionMicros: ingestionMicros,
-			})
+			}
+
+			if event.ProductID == usdtProductID {
+				for _, update := range converter.setRate(quote) {
+					c.dispatcher.Submit(update)
+				}
+			} else if update, ok := converter.convert(quote); ok {
+				c.dispatcher.Submit(update)
+			}
 		}
 	}
 }

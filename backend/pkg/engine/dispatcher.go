@@ -18,14 +18,16 @@ type Dispatcher struct {
 	books            map[string]*ConsolidatedOrderBook
 	updateChan       chan types.BookUpdate
 	outputHandler    OutputHandler
+	fees             TakerFees
 	ticksCount       uint64
 	totalLatencyNano int64
 	startTime        time.Time
 	mu               sync.RWMutex
 }
 
-// NewDispatcher initializes a new engine Dispatcher with a specified buffer size for incoming ticks.
-func NewDispatcher(bufferSize int, handler OutputHandler) *Dispatcher {
+// NewDispatcher initializes a new engine Dispatcher with a specified buffer size for incoming updates.
+// Arbitrage is only reported when it is profitable after the given taker fees.
+func NewDispatcher(bufferSize int, fees TakerFees, handler OutputHandler) *Dispatcher {
 	if bufferSize <= 0 {
 		bufferSize = 65536
 	}
@@ -34,6 +36,7 @@ func NewDispatcher(bufferSize int, handler OutputHandler) *Dispatcher {
 		books:         make(map[string]*ConsolidatedOrderBook),
 		updateChan:    make(chan types.BookUpdate, bufferSize),
 		outputHandler: handler,
+		fees:          fees,
 		startTime:     time.Now(),
 	}
 }
@@ -79,7 +82,7 @@ func (d *Dispatcher) getOrCreateBook(symbol string) *ConsolidatedOrderBook {
 		return book
 	}
 
-	book = NewConsolidatedOrderBook(symbol)
+	book = NewConsolidatedOrderBook(symbol, d.fees)
 	d.books[symbol] = book
 	return book
 }

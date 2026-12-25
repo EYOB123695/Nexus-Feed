@@ -96,7 +96,7 @@ export default function OrderBook({ book }: OrderBookProps) {
       {/* Column Headers */}
       <div className="grid grid-cols-4 px-4 py-2 text-[10px] font-semibold text-gray-500 uppercase tracking-wider border-b border-gray-800/50 bg-[#090C12]">
         <div>Exchange</div>
-        <div className="text-right">Price (USD)</div>
+        <div className="text-right">Price (USDT)</div>
         <div className="text-right">Size</div>
         <div className="text-right">Total Depth</div>
       </div>
