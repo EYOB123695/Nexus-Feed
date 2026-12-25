@@ -1,5 +1,6 @@
 import type { Metadata } from 'next';
 import { Archivo, Inter, JetBrains_Mono } from 'next/font/google';
+import AlertNotices from '@/components/alerts/AlertNotices';
 import QueryProvider from '@/lib/query-provider';
 import './globals.css';
 
@@ -35,7 +36,10 @@ export default function RootLayout({
         className={`${inter.variable} ${jetbrainsMono.variable} ${archivo.variable} antialiased bg-[#080B11] text-gray-100 min-h-screen`}
         suppressHydrationWarning
       >
-        <QueryProvider>{children}</QueryProvider>
+        <QueryProvider>
+          {children}
+          <AlertNotices />
+        </QueryProvider>
       </body>
     </html>
   );

@@ -5,6 +5,7 @@ import { Zap } from 'lucide-react';
 import AccountMenu from '@/components/account/AccountMenu';
 import { usePreferences } from '@/hooks/usePreferences';
 import { useSession } from '@/hooks/useSession';
+import Alerts from './Alerts';
 import FeeSettings from './FeeSettings';
 import Watchlist from './Watchlist';
 
@@ -17,7 +18,7 @@ function Content() {
   if (!isPending && !user) {
     return (
       <div>
-        <p className="text-gray-400">Sign in to keep a watchlist and use your own fees.</p>
+        <p className="text-gray-400">Sign in to keep a watchlist, use your own fees and set alerts.</p>
         <Link
           href="/login"
           className="mt-6 inline-block rounded-md bg-amber-400 px-5 py-3 text-sm font-semibold text-black hover:bg-amber-300"
@@ -48,6 +49,7 @@ function Content() {
           onSave={(fees_bps) => update({ fees_bps })}
         />
       </div>
+      <Alerts />
     </>
   );
 }

@@ -80,43 +80,39 @@ func (cb *ConsolidatedOrderBook) ActiveExchanges() []string {
 	return active
 }
 
-// bestRoute returns the most profitable way to buy on one exchange and sell on another after fees,
+// BestRoute returns the most profitable way to buy on one exchange and sell on another after fees,
 // or nil when no two exchanges have the needed prices. The profit can be negative.
-// Callers must hold mu.
-func (cb *ConsolidatedOrderBook) bestRoute() *types.ArbitrageOpportunity {
+func BestRoute(quotes []types.ExchangeQuote, fees TakerFees) *types.ArbitrageOpportunity {
 	var best *types.ArbitrageOpportunity
 
-	for buyExchange, buyBook := range cb.books {
-		ask, askQty := buyBook.GetBestAsk()
-		if ask <= 0 {
+	for _, buy := range quotes {
+		if buy.AskPrice <= 0 {
 			continue
 		}
-		for sellExchange, sellBook := range cb.books {
-			bid, bidQty := sellBook.GetBestBid()
-			if sellExchange == buyExchange || bid <= 0 {
+		for _, sell := range quotes {
+			if sell.Exchange == buy.Exchange || sell.BidPrice <= 0 {
 				continue
 			}
 
-			cost := ask * (1 + cb.fees[buyExchange])
-			proceeds := bid * (1 - cb.fees[sellExchange])
+			cost := buy.AskPrice * (1 + fees[buy.Exchange])
+			proceeds := sell.BidPrice * (1 - fees[sell.Exchange])
 			netPct := (proceeds - cost) / cost * 100
 			if best != nil && netPct <= best.ProfitPct {
 				continue
 			}
 
-			grossPct := (bid - ask) / ask * 100
+			spread := sell.BidPrice - buy.AskPrice
+			grossPct := spread / buy.AskPrice * 100
 			best = &types.ArbitrageOpportunity{
-				Symbol:          cb.Symbol,
-				BuyExchange:     buyExchange,
-				SellExchange:    sellExchange,
-				BuyPrice:        ask,
-				SellPrice:       bid,
-				SpreadMargin:    bid - ask,
+				BuyExchange:     buy.Exchange,
+				SellExchange:    sell.Exchange,
+				BuyPrice:        buy.AskPrice,
+				SellPrice:       sell.BidPrice,
+				SpreadMargin:    spread,
 				GrossPct:        grossPct,
 				FeesPct:         grossPct - netPct,
 				ProfitPct:       netPct,
-				VolumeAvailable: math.Min(bidQty, askQty),
-				Timestamp:       cb.lastUpdated,
+				VolumeAvailable: math.Min(sell.BidQuantity, buy.AskQuantity),
 			}
 		}
 	}
@@ -155,7 +151,11 @@ func (cb *ConsolidatedOrderBook) snapshot(depth int) types.ConsolidatedBook {
 		Asks:        mergeSides(askSides, depth, func(a, b float64) bool { return a < b }),
 		LastUpdated: cb.lastUpdated,
 		Quotes:      quotes,
-		BestRoute:   cb.bestRoute(),
+		BestRoute:   BestRoute(quotes, cb.fees),
+	}
+	if view.BestRoute != nil {
+		view.BestRoute.Symbol = cb.Symbol
+		view.BestRoute.Timestamp = cb.lastUpdated
 	}
 	if len(view.Bids) > 0 {
 		view.BestBid = view.Bids[0].Price
