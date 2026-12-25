@@ -1,5 +1,6 @@
 import Link from 'next/link';
 import { ArrowRight, Zap } from 'lucide-react';
+import AccountMenu from '@/components/account/AccountMenu';
 import DemoVideo from '@/components/landing/DemoVideo';
 import Features from '@/components/landing/Features';
 import Hero from '@/components/landing/Hero';
@@ -27,6 +28,7 @@ export default function Home() {
             <a href={GITHUB_URL} className="hover:text-white">
               GitHub
             </a>
+            <AccountMenu />
           </div>
         </nav>
       </header>
