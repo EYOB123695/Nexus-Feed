@@ -78,14 +78,30 @@ export interface ArbitrageOpportunity {
 
 
 
+/** Recent updates. Latency runs from receiving a message to updating the book. */
+export interface LatencyStats {
+  updates_per_sec: number;
+  p50_micros: number;
+  p99_micros: number;
+}
+
+export type FeedStatus = 'live' | 'delayed' | 'offline';
+
+/** One exchange's connection. Corresponds to types.FeedHealth in Go. */
+export interface FeedHealth extends LatencyStats {
+  exchange: ExchangeName | string;
+  status: FeedStatus;
+  last_message_age_millis: number;
+  reconnects: number;
+  missed_updates: number;
+}
+
 /**
  * Dispatcher Engine Performance Metrics.
  * Corresponds to types.SystemMetrics in Go.
  */
-export interface EngineMetrics {
+export interface EngineMetrics extends LatencyStats {
   ticks_processed: number;         // Total lifetime ticks processed by SkipList
-  messages_per_sec: number;        // Current ingestion throughput
-  average_latency_micros: number;  // Processing time per tick in microseconds (µs)
   buffer_saturation_pct: number;   // 64K lock-free queue saturation percentage (0 - 100%)
   active_exchanges: number;        // Number of currently connected exchange feeds
   last_audit_time: number;         // Unix timestamp of last audit window
@@ -99,13 +115,14 @@ export interface ConflationMetrics {
   raw_inputs_received: number;     // Raw incoming ticks from all exchanges
   conflated_outputs: number;       // Broadcast batches dispatched to WebSocket clients
   arbitrage_events: number;        // Total arbitrage triggers processed
-  compression_ratio: number;       // Tick reduction ratio (e.g. 94.5%)
+  compression_ratio: number;       // Tick reduction ratio (inputs per output, e.g. 1.5)
 }
 
 /**
  * Full Telemetry payload returned by GET /api/metrics.
  */
 export interface SystemTelemetry {
+  feeds?: FeedHealth[];            // Missing from older servers
   engine: EngineMetrics;
   conflation: ConflationMetrics;
   stream: {

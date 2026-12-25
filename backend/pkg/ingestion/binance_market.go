@@ -122,13 +122,12 @@ func (m *binanceMarket) publish(ctx context.Context, kind types.UpdateKind, rawB
 		return err
 	}
 	return m.dispatcher.SubmitBlocking(ctx, types.BookUpdate{
-		Kind:            kind,
-		Exchange:        "binance",
-		Symbol:          m.symbol,
-		Bids:            bids,
-		Asks:            asks,
-		Timestamp:       receivedAt,
-		IngestionMicros: receivedAt.UnixMicro(),
+		Kind:      kind,
+		Exchange:  "binance",
+		Symbol:    m.symbol,
+		Bids:      bids,
+		Asks:      asks,
+		Timestamp: receivedAt,
 	})
 }
 

@@ -3,6 +3,8 @@
 import React from 'react';
 import Link from 'next/link';
 import AccountMenu from '@/components/account/AccountMenu';
+import { useTelemetry } from '@/hooks/useTelemetry';
+import { EXCHANGES, STATUS_DOT, STATUS_LABEL } from '@/lib/exchanges';
 import { ConnectionStatus, ConsolidatedBook, MarketSymbol } from '@/types/market';
 import { Radio, Zap } from 'lucide-react';
 
@@ -21,6 +23,9 @@ export default function Header({
   connectionStatus,
   book,
 }: HeaderProps) {
+  const { data: telemetry, isError } = useTelemetry();
+  const feeds = isError ? undefined : telemetry?.feeds;
+
   // Helper to format currency numbers to 2 decimal places with commas (e.g. $96,450.20)
   const formatPrice = (p: number | undefined) => {
     if (p === undefined || p === 0) return '---.--';
@@ -122,14 +127,15 @@ export default function Header({
           
           {/* Exchange Feed Status Pills */}
           <div className="hidden md:flex items-center gap-1.5 text-[11px] font-mono">
-            <span className="flex items-center gap-1 px-2 py-0.5 rounded bg-[#F0B90B]/10 text-[#F0B90B] border border-[#F0B90B]/30">
-              <span className="w-1.5 h-1.5 rounded-full bg-[#F0B90B] animate-pulse" />
-              Binance (Live)
-            </span>
-            <span className="flex items-center gap-1 px-2 py-0.5 rounded bg-[#0052FF]/10 text-[#3B82F6] border border-[#0052FF]/30">
-              <span className="w-1.5 h-1.5 rounded-full bg-[#0052FF] animate-pulse" />
-              Coinbase (Live)
-            </span>
+            {EXCHANGES.map(({ id, name, color }) => {
+              const status = feeds?.find((feed) => feed.exchange === id)?.status;
+              return (
+                <span key={id} className={`flex items-center gap-1.5 px-2 py-0.5 rounded border border-gray-800 ${color}`}>
+                  <span className={`w-1.5 h-1.5 rounded-full ${status ? STATUS_DOT[status] : 'bg-gray-600'}`} />
+                  {name} ({status ? STATUS_LABEL[status] : 'Unknown'})
+                </span>
+              );
+            })}
           </div>
 
           <div className="h-5 w-px bg-gray-800 hidden md:block" />

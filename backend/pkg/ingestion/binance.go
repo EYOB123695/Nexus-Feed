@@ -11,6 +11,7 @@ import (
 
 	"github.com/gorilla/websocket"
 	"nexus-feed/backend/pkg/engine"
+	"nexus-feed/backend/pkg/types"
 )
 
 const (
@@ -28,6 +29,7 @@ type binanceCombinedEvent struct {
 type BinanceAdapter struct {
 	symbols    []string
 	dispatcher *engine.Dispatcher
+	monitor    *feedMonitor
 	streamURL  string
 	restURL    string
 	httpClient *http.Client
@@ -38,6 +40,7 @@ func NewBinanceAdapter(symbols []string, dispatcher *engine.Dispatcher) *Binance
 	return &BinanceAdapter{
 		symbols:    symbols,
 		dispatcher: dispatcher,
+		monitor:    newFeedMonitor("binance"),
 		streamURL:  binanceStreamURL,
 		restURL:    binanceRestURL,
 		httpClient: &http.Client{Timeout: 15 * time.Second},
@@ -46,7 +49,12 @@ func NewBinanceAdapter(symbols []string, dispatcher *engine.Dispatcher) *Binance
 
 // Start runs the ingestion loop in a continuous auto-reconnecting cycle until context is canceled.
 func (b *BinanceAdapter) Start(ctx context.Context) {
-	runWithReconnect(ctx, "Binance", b.connectAndStream)
+	runWithReconnect(ctx, "Binance", b.monitor, b.connectAndStream)
+}
+
+// Health returns the state of the connection. Its latency fields are left empty.
+func (b *BinanceAdapter) Health() types.FeedHealth {
+	return b.monitor.health()
 }
 
 // connectAndStream keeps every symbol's book up to date until the connection fails or misses an update.
@@ -81,11 +89,10 @@ func (b *BinanceAdapter) connectAndStream(ctx context.Context) error {
 	log.Printf("[Binance] Connected successfully. Streaming symbols: %v", b.symbols)
 
 	for ctx.Err() == nil {
-		_, rawMsg, err := conn.ReadMessage()
+		rawMsg, receivedAt, err := b.monitor.read(conn)
 		if err != nil {
-			return fmt.Errorf("read error: %w", err)
+			return err
 		}
-		receivedAt := time.Now()
 
 		var event binanceCombinedEvent
 		if err := json.Unmarshal(rawMsg, &event); err != nil {

@@ -32,14 +32,13 @@ type Level struct {
 // BookUpdate is one atomic change to a single exchange's book for one symbol.
 // Both sides travel together so the engine never sees half of a quote.
 type BookUpdate struct {
-	Kind            UpdateKind
-	Exchange        string
-	Symbol          string
-	Bids            []Level
-	Asks            []Level
-	Rate            Rate // Only used by UpdateRate.
-	Timestamp       time.Time
-	IngestionMicros int64
+	Kind      UpdateKind
+	Exchange  string
+	Symbol    string
+	Bids      []Level
+	Asks      []Level
+	Rate      Rate      // Only used by UpdateRate.
+	Timestamp time.Time // When we received it.
 }
 
 type PriceLevel struct {
@@ -90,11 +89,36 @@ type ArbitrageOpportunity struct {
 	Timestamp       time.Time `json:"timestamp"`
 }
 
+// LatencyStats describes recent updates. Latency runs from receiving a message to updating the book.
+type LatencyStats struct {
+	UpdatesPerSec float64 `json:"updates_per_sec"`
+	P50Micros     float64 `json:"p50_micros"`
+	P99Micros     float64 `json:"p99_micros"`
+}
+
 type SystemMetrics struct {
-	TicksProcessed       uint64  `json:"ticks_processed"`
-	MessagesPerSec       float64 `json:"messages_per_sec"`
-	AverageLatencyMicros float64 `json:"average_latency_micros"`
-	BufferSaturationPct  float64 `json:"buffer_saturation_pct"`
-	ActiveExchanges      int     `json:"active_exchanges"`
-	LastAuditTime        int64   `json:"last_audit_time"`
+	LatencyStats
+	TicksProcessed      uint64  `json:"ticks_processed"`
+	BufferSaturationPct float64 `json:"buffer_saturation_pct"`
+	ActiveExchanges     int     `json:"active_exchanges"`
+	LastAuditTime       int64   `json:"last_audit_time"`
+}
+
+// FeedStatus says whether an exchange's prices can be trusted right now.
+type FeedStatus string
+
+const (
+	FeedLive    FeedStatus = "live"
+	FeedDelayed FeedStatus = "delayed" // Connected, but the last message is old.
+	FeedOffline FeedStatus = "offline" // Not connected, so its prices are hidden.
+)
+
+// FeedHealth describes one exchange's connection.
+type FeedHealth struct {
+	LatencyStats
+	Exchange             string     `json:"exchange"`
+	Status               FeedStatus `json:"status"`
+	LastMessageAgeMillis int64      `json:"last_message_age_millis"` // Zero when offline.
+	Reconnects           int        `json:"reconnects"`
+	MissedUpdates        int        `json:"missed_updates"`
 }

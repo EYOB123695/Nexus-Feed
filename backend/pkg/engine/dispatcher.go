@@ -15,14 +15,14 @@ type OutputHandler func(snapshot types.ConsolidatedBook, arb *types.ArbitrageOpp
 // Dispatcher coordinates high-throughput market tick ingestion, routes ticks to the
 // corresponding consolidated order books, detects arbitrage, and forwards updates downstream.
 type Dispatcher struct {
-	books            map[string]*ConsolidatedOrderBook
-	updateChan       chan types.BookUpdate
-	outputHandler    OutputHandler
-	fees             TakerFees
-	ticksCount       uint64
-	totalLatencyNano int64
-	startTime        time.Time
-	mu               sync.RWMutex
+	books           map[string]*ConsolidatedOrderBook
+	updateChan      chan types.BookUpdate
+	outputHandler   OutputHandler
+	fees            TakerFees
+	ticksCount      uint64
+	latency         latencyWindow
+	exchangeLatency map[string]*latencyWindow // One per exchange in fees, never changed.
+	mu              sync.RWMutex
 }
 
 // NewDispatcher initializes a new engine Dispatcher with a specified buffer size for incoming updates.
@@ -32,12 +32,16 @@ func NewDispatcher(bufferSize int, fees TakerFees, handler OutputHandler) *Dispa
 		bufferSize = 65536
 	}
 
+	exchangeLatency := make(map[string]*latencyWindow, len(fees))
+	for exchange := range fees {
+		exchangeLatency[exchange] = &latencyWindow{}
+	}
 	return &Dispatcher{
-		books:         make(map[string]*ConsolidatedOrderBook),
-		updateChan:    make(chan types.BookUpdate, bufferSize),
-		outputHandler: handler,
-		fees:          fees,
-		startTime:     time.Now(),
+		books:           make(map[string]*ConsolidatedOrderBook),
+		updateChan:      make(chan types.BookUpdate, bufferSize),
+		outputHandler:   handler,
+		fees:            fees,
+		exchangeLatency: exchangeLatency,
 	}
 }
 
@@ -94,21 +98,35 @@ func (d *Dispatcher) Start(ctx context.Context) {
 
 // processUpdate routes the update to the appropriate symbol book, updates metrics, and dispatches downstream.
 func (d *Dispatcher) processUpdate(update types.BookUpdate) {
-	now := time.Now()
-	if update.IngestionMicros > 0 {
-		latencyNano := now.UnixNano() - (update.IngestionMicros * 1000)
-		if latencyNano > 0 {
-			atomic.AddInt64(&d.totalLatencyNano, latencyNano)
-		}
-	}
-
 	book := d.getOrCreateBook(update.Symbol)
 	snapshot, arb := book.ApplyUpdate(update)
 	atomic.AddUint64(&d.ticksCount, 1)
+	d.recordLatency(update)
 
 	if d.outputHandler != nil {
 		d.outputHandler(snapshot, arb)
 	}
+}
+
+func (d *Dispatcher) recordLatency(update types.BookUpdate) {
+	if update.Timestamp.IsZero() {
+		return
+	}
+	now := time.Now()
+	sample := latencySample{at: now, elapsed: now.Sub(update.Timestamp)}
+	d.latency.record(sample)
+	if window, ok := d.exchangeLatency[update.Exchange]; ok {
+		window.record(sample)
+	}
+}
+
+// ExchangeLatency returns the recent update rate and latency of one exchange.
+func (d *Dispatcher) ExchangeLatency(exchange string) types.LatencyStats {
+	window, ok := d.exchangeLatency[exchange]
+	if !ok {
+		return types.LatencyStats{}
+	}
+	return window.stats(time.Now())
 }
 
 // GetBook returns a pointer to a symbol's consolidated book in a thread-safe manner.
@@ -134,18 +152,6 @@ func (d *Dispatcher) GetActiveSymbols() []string {
 // GetMetrics aggregates and computes real-time performance and telemetry metrics.
 func (d *Dispatcher) GetMetrics() types.SystemMetrics {
 	totalTicks := atomic.LoadUint64(&d.ticksCount)
-	elapsedSec := time.Since(d.startTime).Seconds()
-
-	var msgPerSec float64
-	if elapsedSec > 0 {
-		msgPerSec = float64(totalTicks) / elapsedSec
-	}
-
-	var avgLatencyMicros float64
-	totalLatency := atomic.LoadInt64(&d.totalLatencyNano)
-	if totalTicks > 0 && totalLatency > 0 {
-		avgLatencyMicros = (float64(totalLatency) / float64(totalTicks)) / 1000.0
-	}
 
 	chanLen := len(d.updateChan)
 	chanCap := cap(d.updateChan)
@@ -165,12 +171,11 @@ func (d *Dispatcher) GetMetrics() types.SystemMetrics {
 	d.mu.RUnlock()
 
 	return types.SystemMetrics{
-		TicksProcessed:       totalTicks,
-		MessagesPerSec:       msgPerSec,
-		AverageLatencyMicros: avgLatencyMicros,
-		BufferSaturationPct:  saturationPct,
-		ActiveExchanges:      activeExchanges,
-		LastAuditTime:        time.Now().UnixNano() / 1000,
+		LatencyStats:        d.latency.stats(time.Now()),
+		TicksProcessed:      totalTicks,
+		BufferSaturationPct: saturationPct,
+		ActiveExchanges:     activeExchanges,
+		LastAuditTime:       time.Now().UnixNano() / 1000,
 	}
 }
 

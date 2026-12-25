@@ -24,7 +24,7 @@ var errMissedUpdates = errors.New("missed updates")
 
 // runWithReconnect calls stream until ctx is canceled. The delay doubles while connections keep
 // failing, so an exchange that rejects us is not flooded with requests.
-func runWithReconnect(ctx context.Context, name string, stream func(context.Context) error) {
+func runWithReconnect(ctx context.Context, name string, monitor *feedMonitor, stream func(context.Context) error) {
 	delay := minReconnectDelay
 	for {
 		log.Printf("[%s] Connecting to live WebSocket feed...", name)
@@ -34,6 +34,7 @@ func runWithReconnect(ctx context.Context, name string, stream func(context.Cont
 			log.Printf("[%s] Ingestion stopped by context cancellation.", name)
 			return
 		}
+		monitor.disconnected(err)
 		if time.Since(startedAt) >= stableConnection {
 			delay = minReconnectDelay
 		}

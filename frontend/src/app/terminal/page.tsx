@@ -7,7 +7,8 @@ import TelemetryBar from '@/components/TelemeterBar';
 import OrderBook from '@/components/OrderBook';
 import ArbitrageRadar from '@/components/ArbitrageRadar';
 import DepthChart from '@/components/DepthChart';
-import { Activity, ShieldCheck, Zap } from 'lucide-react';
+import FeedHealth from '@/components/FeedHealth';
+import { Activity, Zap } from 'lucide-react';
 
 export default function Home() {
   // 1. WEBSOCKET HOOK: Connects to Go backend and provides live reactive state
@@ -95,7 +96,7 @@ export default function Home() {
             <OrderBook book={book} />
           </div>
 
-          {/* RIGHT COLUMN (5 Cols): Cross-Exchange Arbitrage Radar & Exchange Matrix */}
+          {/* RIGHT COLUMN (5 Cols): Cross-Exchange Arbitrage Radar & Feed Health */}
           <div className="lg:col-span-5 flex flex-col gap-4">
             <ArbitrageRadar
               opportunities={arbitrageOpportunities}
@@ -103,36 +104,7 @@ export default function Home() {
               onClearHistory={clearArbitrageHistory}
             />
 
-            {/* CROSS-EXCHANGE SPREAD MATRIX CARD */}
-            <div className="bg-[#0B0E14] border border-gray-800/80 rounded-xl p-4 font-mono shadow-xl text-xs">
-              <div className="flex items-center gap-2 mb-3">
-                <ShieldCheck className="w-4 h-4 text-emerald-400" />
-                <h3 className="font-bold uppercase tracking-wider text-white">
-                  Multi-Exchange Feed Matrix
-                </h3>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3 text-center text-[11px]">
-                {/* Binance Card */}
-                <div className="bg-gray-900/60 border border-gray-800 rounded-lg p-2.5 flex flex-col gap-1">
-                  <span className="text-[#F0B90B] font-bold text-xs">Binance L2 Stream</span>
-                  <span className="text-[10px] text-gray-400">Status: LIVE</span>
-                  <span className="text-emerald-400 font-bold">100% Health</span>
-                </div>
-
-                {/* Coinbase Card */}
-                <div className="bg-gray-900/60 border border-gray-800 rounded-lg p-2.5 flex flex-col gap-1">
-                  <span className="text-[#3B82F6] font-bold text-xs">Coinbase L2 Stream</span>
-                  <span className="text-[10px] text-gray-400">Status: LIVE</span>
-                  <span className="text-emerald-400 font-bold">100% Health</span>
-                </div>
-              </div>
-
-              <p className="mt-3 text-[10px] text-gray-500 leading-relaxed">
-                Aggregating real-time Depth of Market (DOM) feeds via Go SkipList engine. Updates are coalesced and conflated into 50ms frames for optimal UI rendering performance.
-              </p>
-            </div>
-
+            <FeedHealth />
           </div>
 
         </div>
