@@ -2,14 +2,18 @@ package engine
 
 import (
 	"math"
+	"sync"
 	"time"
 
 	"nexus-feed/backend/pkg/types"
 )
 
 // ConsolidatedOrderBook aggregates order books across multiple exchanges for a single symbol.
+// The dispatcher goroutine writes to it while HTTP handlers read it, so mu guards every field below it.
 type ConsolidatedOrderBook struct {
-	Symbol      string
+	Symbol string
+
+	mu          sync.RWMutex
 	books       map[string]*OrderBook
 	globalBids  *SkipList
 	globalAsks  *SkipList
@@ -27,8 +31,8 @@ func NewConsolidatedOrderBook(symbol string) *ConsolidatedOrderBook {
 	}
 }
 
-// GetOrAddExchangeBook retrieves the OrderBook for an exchange or registers a new one.
-func (cb *ConsolidatedOrderBook) GetOrAddExchangeBook(exchange string) *OrderBook {
+// exchangeBook retrieves the OrderBook for an exchange or registers a new one. Callers must hold mu.
+func (cb *ConsolidatedOrderBook) exchangeBook(exchange string) *OrderBook {
 	book, exists := cb.books[exchange]
 	if !exists {
 		book = NewOrderBook(exchange, cb.Symbol)
@@ -37,62 +41,64 @@ func (cb *ConsolidatedOrderBook) GetOrAddExchangeBook(exchange string) *OrderBoo
 	return book
 }
 
-// ProcessTick applies an incoming tick to both the specific exchange book and the global book.
-func (cb *ConsolidatedOrderBook) ProcessTick(tick types.MarketTick) (types.ConsolidatedBook, *types.ArbitrageOpportunity) {
-	cb.lastUpdated = tick.Timestamp
+// ApplyUpdate applies one exchange update to that exchange's book and to the global book,
+// then returns the resulting view and any arbitrage between exchanges.
+func (cb *ConsolidatedOrderBook) ApplyUpdate(update types.BookUpdate) (types.ConsolidatedBook, *types.ArbitrageOpportunity) {
+	cb.mu.Lock()
+	defer cb.mu.Unlock()
+
+	cb.lastUpdated = update.Timestamp
 	if cb.lastUpdated.IsZero() {
 		cb.lastUpdated = time.Now()
 	}
-
 	updatedAtMicros := cb.lastUpdated.UnixNano() / 1000
 
-	exBook := cb.GetOrAddExchangeBook(tick.Exchange)
-	exBook.ApplyTick(tick)
+	book := cb.exchangeBook(update.Exchange)
+	book.lastUpdated = cb.lastUpdated
 
-	if tick.Side == types.SideBid {
-		if tick.Quantity <= 0 {
-			cb.globalBids.Delete(tick.Price)
-		} else {
-			cb.globalBids.InsertOrUpdate(tick.Price, tick.Quantity, tick.Exchange, updatedAtMicros)
-		}
-	} else if tick.Side == types.SideAsk {
-		if tick.Quantity <= 0 {
-			cb.globalAsks.Delete(tick.Price)
-		} else {
-			cb.globalAsks.InsertOrUpdate(tick.Price, tick.Quantity, tick.Exchange, updatedAtMicros)
-		}
+	if update.Kind == types.UpdateSnapshot {
+		cb.clearSide(cb.globalBids, book.bids)
+		cb.clearSide(cb.globalAsks, book.asks)
+		book.bids.Clear()
+		book.asks.Clear()
 	}
 
-	bestBidPrice, _, _ := cb.globalBids.PeekBest()
-	bestAskPrice, _, _ := cb.globalAsks.PeekBest()
-
-	var midPrice, spread, spreadPct float64
-	if bestBidPrice > 0 && bestAskPrice > 0 {
-		spread = bestAskPrice - bestBidPrice
-		midPrice = (bestAskPrice + bestBidPrice) / 2.0
-		if midPrice > 0 {
-			spreadPct = (spread / midPrice) * 100.0
-		}
+	for _, lvl := range update.Bids {
+		book.bids.Set(lvl, update.Exchange, updatedAtMicros)
+		cb.globalBids.Set(lvl, update.Exchange, updatedAtMicros)
+	}
+	for _, lvl := range update.Asks {
+		book.asks.Set(lvl, update.Exchange, updatedAtMicros)
+		cb.globalAsks.Set(lvl, update.Exchange, updatedAtMicros)
 	}
 
-	snapshot := types.ConsolidatedBook{
-		Symbol:      cb.Symbol,
-		BestBid:     bestBidPrice,
-		BestAsk:     bestAskPrice,
-		MidPrice:    midPrice,
-		Spread:      spread,
-		SpreadPct:   spreadPct,
-		Bids:        cb.globalBids.GetTopK(20),
-		Asks:        cb.globalAsks.GetTopK(20),
-		LastUpdated: cb.lastUpdated,
-	}
-
-	arb := cb.DetectArbitrage()
-	return snapshot, arb
+	return cb.snapshot(20), cb.detectArbitrage()
 }
 
-// DetectArbitrage scans top-of-book across all registered exchanges to find crossed markets.
-func (cb *ConsolidatedOrderBook) DetectArbitrage() *types.ArbitrageOpportunity {
+// clearSide removes every level held by one exchange from a side of the global book.
+func (cb *ConsolidatedOrderBook) clearSide(global, exchangeSide *SkipList) {
+	for _, lvl := range exchangeSide.GetTopK(exchangeSide.Count()) {
+		global.Delete(lvl.Price, lvl.Exchange)
+	}
+}
+
+// ActiveExchanges returns the exchanges that currently have at least one price level.
+func (cb *ConsolidatedOrderBook) ActiveExchanges() []string {
+	cb.mu.RLock()
+	defer cb.mu.RUnlock()
+
+	active := make([]string, 0, len(cb.books))
+	for name, book := range cb.books {
+		if bids, asks := book.DepthCount(); bids+asks > 0 {
+			active = append(active, name)
+		}
+	}
+	return active
+}
+
+// detectArbitrage scans top-of-book across all registered exchanges to find crossed markets.
+// Callers must hold mu.
+func (cb *ConsolidatedOrderBook) detectArbitrage() *types.ArbitrageOpportunity {
 	if len(cb.books) < 2 {
 		return nil
 	}
@@ -151,6 +157,13 @@ func (cb *ConsolidatedOrderBook) GetSnapshot(depth int) types.ConsolidatedBook {
 		depth = 20
 	}
 
+	cb.mu.RLock()
+	defer cb.mu.RUnlock()
+	return cb.snapshot(depth)
+}
+
+// snapshot builds the consolidated view. Callers must hold mu.
+func (cb *ConsolidatedOrderBook) snapshot(depth int) types.ConsolidatedBook {
 	bestBidPrice, _, _ := cb.globalBids.PeekBest()
 	bestAskPrice, _, _ := cb.globalAsks.PeekBest()
 
@@ -175,4 +188,3 @@ func (cb *ConsolidatedOrderBook) GetSnapshot(depth int) types.ConsolidatedBook {
 		LastUpdated: cb.lastUpdated,
 	}
 }
-

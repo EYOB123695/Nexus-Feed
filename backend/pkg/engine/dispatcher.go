@@ -16,7 +16,7 @@ type OutputHandler func(snapshot types.ConsolidatedBook, arb *types.ArbitrageOpp
 // corresponding consolidated order books, detects arbitrage, and forwards updates downstream.
 type Dispatcher struct {
 	books            map[string]*ConsolidatedOrderBook
-	tickChan         chan types.MarketTick
+	updateChan       chan types.BookUpdate
 	outputHandler    OutputHandler
 	ticksCount       uint64
 	totalLatencyNano int64
@@ -32,35 +32,35 @@ func NewDispatcher(bufferSize int, handler OutputHandler) *Dispatcher {
 
 	return &Dispatcher{
 		books:         make(map[string]*ConsolidatedOrderBook),
-		tickChan:      make(chan types.MarketTick, bufferSize),
+		updateChan:    make(chan types.BookUpdate, bufferSize),
 		outputHandler: handler,
 		startTime:     time.Now(),
 	}
 }
 
-// SubmitTick enqueues an incoming tick into the dispatcher's buffered queue.
-func (d *Dispatcher) SubmitTick(tick types.MarketTick) bool {
+// Submit enqueues an exchange update into the dispatcher's buffered queue.
+func (d *Dispatcher) Submit(update types.BookUpdate) bool {
 	select {
-	case d.tickChan <- tick:
+	case d.updateChan <- update:
 		return true
 	default:
 		return false
 	}
 }
 
-// SubmitTickBlocking pushes a tick into the queue, blocking until space is available or context cancelled.
-func (d *Dispatcher) SubmitTickBlocking(ctx context.Context, tick types.MarketTick) error {
+// SubmitBlocking pushes an update into the queue, blocking until space is available or context cancelled.
+func (d *Dispatcher) SubmitBlocking(ctx context.Context, update types.BookUpdate) error {
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
-	case d.tickChan <- tick:
+	case d.updateChan <- update:
 		return nil
 	}
 }
 
-// GetTickChannel returns the raw write-only input channel for direct pipe integration.
-func (d *Dispatcher) GetTickChannel() chan<- types.MarketTick {
-	return d.tickChan
+// GetUpdateChannel returns the raw write-only input channel for direct pipe integration.
+func (d *Dispatcher) GetUpdateChannel() chan<- types.BookUpdate {
+	return d.updateChan
 }
 
 // getOrCreateBook retrieves the ConsolidatedOrderBook for a symbol, creating one safely if not present.
@@ -90,27 +90,27 @@ func (d *Dispatcher) Start(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
-		case tick, ok := <-d.tickChan:
+		case update, ok := <-d.updateChan:
 			if !ok {
 				return
 			}
-			d.processTick(tick)
+			d.processUpdate(update)
 		}
 	}
 }
 
-// processTick routes the tick to the appropriate symbol book, updates metrics, and dispatches downstream.
-func (d *Dispatcher) processTick(tick types.MarketTick) {
+// processUpdate routes the update to the appropriate symbol book, updates metrics, and dispatches downstream.
+func (d *Dispatcher) processUpdate(update types.BookUpdate) {
 	now := time.Now()
-	if tick.IngestionMicros > 0 {
-		latencyNano := now.UnixNano() - (tick.IngestionMicros * 1000)
+	if update.IngestionMicros > 0 {
+		latencyNano := now.UnixNano() - (update.IngestionMicros * 1000)
 		if latencyNano > 0 {
 			atomic.AddInt64(&d.totalLatencyNano, latencyNano)
 		}
 	}
 
-	book := d.getOrCreateBook(tick.Symbol)
-	snapshot, arb := book.ProcessTick(tick)
+	book := d.getOrCreateBook(update.Symbol)
+	snapshot, arb := book.ApplyUpdate(update)
 	atomic.AddUint64(&d.ticksCount, 1)
 
 	if d.outputHandler != nil {
@@ -154,8 +154,8 @@ func (d *Dispatcher) GetMetrics() types.SystemMetrics {
 		avgLatencyMicros = (float64(totalLatency) / float64(totalTicks)) / 1000.0
 	}
 
-	chanLen := len(d.tickChan)
-	chanCap := cap(d.tickChan)
+	chanLen := len(d.updateChan)
+	chanCap := cap(d.updateChan)
 	var saturationPct float64
 	if chanCap > 0 {
 		saturationPct = (float64(chanLen) / float64(chanCap)) * 100.0
@@ -164,7 +164,7 @@ func (d *Dispatcher) GetMetrics() types.SystemMetrics {
 	d.mu.RLock()
 	exchangesMap := make(map[string]struct{})
 	for _, book := range d.books {
-		for exName := range book.books {
+		for _, exName := range book.ActiveExchanges() {
 			exchangesMap[exName] = struct{}{}
 		}
 	}
@@ -183,5 +183,5 @@ func (d *Dispatcher) GetMetrics() types.SystemMetrics {
 
 // Close gracefully closes the input tick channel.
 func (d *Dispatcher) Close() {
-	close(d.tickChan)
+	close(d.updateChan)
 }

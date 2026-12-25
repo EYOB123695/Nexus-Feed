@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
-	"strconv"
 	"strings"
 	"time"
 
@@ -81,6 +80,8 @@ func (b *BinanceAdapter) connectAndStream(ctx context.Context) error {
 		return fmt.Errorf("failed to dial Binance: %w", err)
 	}
 	defer conn.Close()
+	// Quotes from a dropped connection are no longer valid, so remove them until we reconnect.
+	defer clearBooks(ctx, b.dispatcher, "binance", b.symbols)
 
 	log.Printf("[Binance] Connected successfully. Streaming symbols: %v", b.symbols)
 
@@ -102,41 +103,22 @@ func (b *BinanceAdapter) connectAndStream(ctx context.Context) error {
 				continue
 			}
 
-			bidPrice, errBidP := strconv.ParseFloat(event.Data.BestBidPrice, 64)
-			bidQty, errBidQ := strconv.ParseFloat(event.Data.BestBidQty, 64)
-
-			askPrice, errAskP := strconv.ParseFloat(event.Data.BestAskPrice, 64)
-			askQty, errAskQ := strconv.ParseFloat(event.Data.BestAskQty, 64)
-
-			normSymbol := b.normalizeSymbol(event.Data.Symbol)
-
-			// 1. Submit Bid Tick
-			if errBidP == nil && errBidQ == nil && bidPrice > 0 {
-				bidTick := types.MarketTick{
-					Exchange:        "binance",
-					Symbol:          normSymbol,
-					Side:            types.SideBid,
-					Price:           bidPrice,
-					Quantity:        bidQty,
-					Timestamp:       now,
-					IngestionMicros: ingestionMicros,
-				}
-				b.dispatcher.SubmitTick(bidTick)
+			bids, errBid := parseTopLevel(event.Data.BestBidPrice, event.Data.BestBidQty)
+			asks, errAsk := parseTopLevel(event.Data.BestAskPrice, event.Data.BestAskQty)
+			if errBid != nil || errAsk != nil {
+				continue
 			}
 
-			// 2. Submit Ask Tick
-			if errAskP == nil && errAskQ == nil && askPrice > 0 {
-				askTick := types.MarketTick{
-					Exchange:        "binance",
-					Symbol:          normSymbol,
-					Side:            types.SideAsk,
-					Price:           askPrice,
-					Quantity:        askQty,
-					Timestamp:       now,
-					IngestionMicros: ingestionMicros,
-				}
-				b.dispatcher.SubmitTick(askTick)
-			}
+			// bookTicker is always the full current top of book, so it replaces the last one.
+			b.dispatcher.Submit(types.BookUpdate{
+				Kind:            types.UpdateSnapshot,
+				Exchange:        "binance",
+				Symbol:          b.normalizeSymbol(event.Data.Symbol),
+				Bids:            bids,
+				Asks:            asks,
+				Timestamp:       now,
+				IngestionMicros: ingestionMicros,
+			})
 		}
 	}
 }
@@ -154,13 +136,3 @@ func (b *BinanceAdapter) normalizeSymbol(raw string) string {
 	}
 	return raw
 }
-
-
-
-
-
-
-
-
-
-
