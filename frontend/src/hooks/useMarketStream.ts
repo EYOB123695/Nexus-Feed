@@ -16,26 +16,15 @@ const WS_BASE_URL =
     ? `ws://${window.location.hostname}:8080/ws`
     : 'ws://localhost:8080/ws');
 
-/**
- * Computes cumulative volume totals and depth percentage for visual order book bars.
- */
-function enrichPriceLevels(levels: PriceLevel[] | undefined): PriceLevel[] {
+/** Adds the cumulative volume up to each level. */
+function withTotals(levels: PriceLevel[] | undefined): PriceLevel[] {
   if (!levels || levels.length === 0) return [];
 
   let runningTotal = 0;
-  const enriched: PriceLevel[] = levels.map((lvl) => {
+  return levels.map((lvl) => {
     runningTotal += lvl.quantity;
-    return {
-      ...lvl,
-      total: runningTotal,
-    };
+    return { ...lvl, total: runningTotal };
   });
-
-  const maxTotal = runningTotal > 0 ? runningTotal : 1;
-  return enriched.map((lvl) => ({
-    ...lvl,
-    depthPct: Math.min(100, (lvl.total! / maxTotal) * 100),
-  }));
 }
 
 /**
@@ -46,25 +35,22 @@ export function useMarketStream(initialSymbol: MarketSymbol = 'BTC-USDT') {
   const [connectionStatus, setConnectionStatus] = useState<ConnectionStatus>('CONNECTING');
   const [book, setBook] = useState<ConsolidatedBook | null>(null);
   const [arbitrageOpportunities, setArbitrageOpportunities] = useState<ArbitrageOpportunity[]>([]);
-  const [lastTickTime, setLastTickTime] = useState<number>(Date.now());
+  const [lastTickTime, setLastTickTime] = useState<number | null>(null);
 
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   const activeSymbolRef = useRef<MarketSymbol>(initialSymbol);
 
-  activeSymbolRef.current = activeSymbol;
-
   const setActiveSymbol = useCallback((symbol: MarketSymbol) => {
+    const previousSymbol = activeSymbolRef.current;
+    if (symbol === previousSymbol) return;
+    activeSymbolRef.current = symbol;
     setActiveSymbolState(symbol);
     // Never show the previous market's prices under the new market's name.
     setBook(null);
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-      wsRef.current.send(
-        JSON.stringify({
-          action: 'subscribe',
-          symbol: symbol,
-        })
-      );
+      wsRef.current.send(JSON.stringify({ action: 'unsubscribe', symbol: previousSymbol }));
+      wsRef.current.send(JSON.stringify({ action: 'subscribe', symbol }));
     }
   }, []);
 
@@ -111,8 +97,8 @@ export function useMarketStream(initialSymbol: MarketSymbol = 'BTC-USDT') {
               if (activeSymbolRef.current === 'ALL' || bookData.symbol === activeSymbolRef.current) {
                 setBook({
                   ...bookData,
-                  bids: enrichPriceLevels(bookData.bids),
-                  asks: enrichPriceLevels(bookData.asks),
+                  bids: withTotals(bookData.bids),
+                  asks: withTotals(bookData.asks),
                 });
                 setLastTickTime(Date.now());
               }

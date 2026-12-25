@@ -5,77 +5,68 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"net/http"
 	"strings"
 	"time"
 
 	"github.com/gorilla/websocket"
 	"nexus-feed/backend/pkg/engine"
-	"nexus-feed/backend/pkg/types"
+)
+
+const (
+	binanceStreamURL = "wss://data-stream.binance.vision"
+	binanceRestURL   = "https://data-api.binance.vision"
+	// binanceSnapshotLevels is the most levels per side that Binance returns.
+	binanceSnapshotLevels = 5000
 )
 
 type binanceCombinedEvent struct {
-	Stream string            `json:"stream"`
-	Data   binanceBookTicker `json:"data"`
+	Data binanceDepthEvent `json:"data"`
 }
 
-type binanceBookTicker struct {
-	UpdateID     int64  `json:"u"`
-	Symbol       string `json:"s"`
-	BestBidPrice string `json:"b"`
-	BestBidQty   string `json:"B"`
-	BestAskPrice string `json:"a"`
-	BestAskQty   string `json:"A"`
-}
-
-// BinanceAdapter manages a live WebSocket connection to Binance's public data feed.
+// BinanceAdapter manages a live WebSocket connection to Binance's public depth feed.
 type BinanceAdapter struct {
-	symbols        []string
-	dispatcher     *engine.Dispatcher
-	reconnectDelay time.Duration
+	symbols    []string
+	dispatcher *engine.Dispatcher
+	streamURL  string
+	restURL    string
+	httpClient *http.Client
 }
 
 // NewBinanceAdapter constructs and initializes a new BinanceAdapter instance.
 func NewBinanceAdapter(symbols []string, dispatcher *engine.Dispatcher) *BinanceAdapter {
 	return &BinanceAdapter{
-		symbols:        symbols,
-		dispatcher:     dispatcher,
-		reconnectDelay: 2 * time.Second,
+		symbols:    symbols,
+		dispatcher: dispatcher,
+		streamURL:  binanceStreamURL,
+		restURL:    binanceRestURL,
+		httpClient: &http.Client{Timeout: 15 * time.Second},
 	}
 }
 
 // Start runs the ingestion loop in a continuous auto-reconnecting cycle until context is canceled.
 func (b *BinanceAdapter) Start(ctx context.Context) {
-	for {
-		select {
-		case <-ctx.Done():
-			log.Println("[Binance] Ingestion stopped by context cancellation.")
-			return
-		default:
-			log.Println("[Binance] Connecting to live WebSocket feed...")
-			if err := b.connectAndStream(ctx); err != nil {
-				log.Printf("[Binance] Connection error: %v. Reconnecting in %v...", err, b.reconnectDelay)
-			}
-		}
-
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(b.reconnectDelay):
-		}
-	}
+	runWithReconnect(ctx, "Binance", b.connectAndStream)
 }
 
-// connectAndStream dials the Binance WebSocket endpoint and processes incoming tick messages.
+// connectAndStream keeps every symbol's book up to date until the connection fails or misses an update.
 func (b *BinanceAdapter) connectAndStream(ctx context.Context) error {
-	var streamNames []string
-	for _, sym := range b.symbols {
-		clean := strings.ToLower(strings.ReplaceAll(sym, "-", ""))
-		streamNames = append(streamNames, clean+"@bookTicker")
+	markets := make(map[string]*binanceMarket, len(b.symbols))
+	streamNames := make([]string, 0, len(b.symbols))
+	for _, symbol := range b.symbols {
+		binanceSymbol := strings.ReplaceAll(symbol, "-", "")
+		streamNames = append(streamNames, strings.ToLower(binanceSymbol)+"@depth@100ms")
+		markets[binanceSymbol] = &binanceMarket{
+			symbol:     symbol,
+			dispatcher: b.dispatcher,
+			fetchSnapshot: func(ctx context.Context) (binanceSnapshot, error) {
+				return b.fetchSnapshot(ctx, binanceSymbol)
+			},
+		}
 	}
-	url := fmt.Sprintf("wss://data-stream.binance.vision/stream?streams=%s", strings.Join(streamNames, "/"))
 
-	dialer := websocket.DefaultDialer
-	conn, _, err := dialer.DialContext(ctx, url, nil)
+	url := fmt.Sprintf("%s/stream?streams=%s", b.streamURL, strings.Join(streamNames, "/"))
+	conn, _, err := websocket.DefaultDialer.DialContext(ctx, url, nil)
 	if err != nil {
 		return fmt.Errorf("failed to dial Binance: %w", err)
 	}
@@ -83,56 +74,50 @@ func (b *BinanceAdapter) connectAndStream(ctx context.Context) error {
 	// Quotes from a dropped connection are no longer valid, so remove them until we reconnect.
 	defer clearBooks(ctx, b.dispatcher, "binance", b.symbols)
 
+	// Stops snapshot requests that are still running when this connection ends.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
 	log.Printf("[Binance] Connected successfully. Streaming symbols: %v", b.symbols)
 
-	for {
-		select {
-		case <-ctx.Done():
-			return nil
-		default:
-			_, rawMsg, err := conn.ReadMessage()
-			if err != nil {
-				return fmt.Errorf("read error: %w", err)
-			}
+	for ctx.Err() == nil {
+		_, rawMsg, err := conn.ReadMessage()
+		if err != nil {
+			return fmt.Errorf("read error: %w", err)
+		}
+		receivedAt := time.Now()
 
-			now := time.Now()
-			ingestionMicros := now.UnixNano() / 1000
-
-			var event binanceCombinedEvent
-			if err := json.Unmarshal(rawMsg, &event); err != nil {
-				continue
-			}
-
-			bids, errBid := parseTopLevel(event.Data.BestBidPrice, event.Data.BestBidQty)
-			asks, errAsk := parseTopLevel(event.Data.BestAskPrice, event.Data.BestAskQty)
-			if errBid != nil || errAsk != nil {
-				continue
-			}
-
-			// bookTicker is always the full current top of book, so it replaces the last one.
-			b.dispatcher.Submit(types.BookUpdate{
-				Kind:            types.UpdateSnapshot,
-				Exchange:        "binance",
-				Symbol:          b.normalizeSymbol(event.Data.Symbol),
-				Bids:            bids,
-				Asks:            asks,
-				Timestamp:       now,
-				IngestionMicros: ingestionMicros,
-			})
+		var event binanceCombinedEvent
+		if err := json.Unmarshal(rawMsg, &event); err != nil {
+			return fmt.Errorf("unreadable message: %w", err)
+		}
+		market, known := markets[event.Data.Symbol]
+		if !known {
+			continue
+		}
+		if err := market.handle(ctx, event.Data, receivedAt); err != nil {
+			return fmt.Errorf("%s: %w", market.symbol, err)
 		}
 	}
+	return ctx.Err()
 }
 
-// normalizeSymbol formats raw Binance symbols (e.g. "BTCUSDT") into standard format ("BTC-USDT").
-func (b *BinanceAdapter) normalizeSymbol(raw string) string {
-	raw = strings.ToUpper(raw)
-	if strings.HasSuffix(raw, "USDT") {
-		base := strings.TrimSuffix(raw, "USDT")
-		return base + "-USDT"
+func (b *BinanceAdapter) fetchSnapshot(ctx context.Context, binanceSymbol string) (binanceSnapshot, error) {
+	url := fmt.Sprintf("%s/api/v3/depth?symbol=%s&limit=%d", b.restURL, binanceSymbol, binanceSnapshotLevels)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return binanceSnapshot{}, err
 	}
-	if strings.HasSuffix(raw, "USD") {
-		base := strings.TrimSuffix(raw, "USD")
-		return base + "-USD"
+	res, err := b.httpClient.Do(req)
+	if err != nil {
+		return binanceSnapshot{}, err
 	}
-	return raw
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return binanceSnapshot{}, fmt.Errorf("Binance answered %s", res.Status)
+	}
+
+	var snapshot binanceSnapshot
+	err = json.NewDecoder(res.Body).Decode(&snapshot)
+	return snapshot, err
 }

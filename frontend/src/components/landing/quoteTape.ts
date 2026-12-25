@@ -9,15 +9,16 @@ export interface QuoteSlice {
 }
 
 export function sliceFromBook(book: ConsolidatedBook): QuoteSlice {
-  const size = (levels: ConsolidatedBook['bids'], exchange: string) =>
-    levels.find((level) => level.exchange === exchange)?.quantity ?? 0;
+  const quoteOf = (exchange: string) => book.quotes?.find((quote) => quote.exchange === exchange);
+  const binance = quoteOf('binance');
+  const coinbase = quoteOf('coinbase');
   return {
     mid: book.mid_price,
     sizes: [
-      size(book.bids, 'binance'),
-      size(book.bids, 'coinbase'),
-      size(book.asks, 'coinbase'),
-      size(book.asks, 'binance'),
+      binance?.bid_quantity ?? 0,
+      coinbase?.bid_quantity ?? 0,
+      coinbase?.ask_quantity ?? 0,
+      binance?.ask_quantity ?? 0,
     ],
     simulated: false,
   };

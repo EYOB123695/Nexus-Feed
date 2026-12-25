@@ -7,11 +7,21 @@ type UpdateKind uint8
 
 const (
 	// UpdateSnapshot replaces everything previously known about the exchange's book.
-	// Top-of-book feeds use it with one level per side; empty sides clear the book.
+	// Empty sides clear the book.
 	UpdateSnapshot UpdateKind = iota
 	// UpdateDelta changes only the listed levels. A quantity of zero removes a level.
 	UpdateDelta
+	// UpdateRate changes only how the exchange's prices are converted.
+	UpdateRate
 )
+
+// Rate holds the factors that convert an exchange's prices to the market's currency.
+// The sides differ because buying and selling a currency have different prices.
+// Zero means the rate is unknown, which hides the exchange's prices.
+type Rate struct {
+	Bid float64
+	Ask float64
+}
 
 // Level is one price and the quantity available at it.
 type Level struct {
@@ -27,6 +37,7 @@ type BookUpdate struct {
 	Symbol          string
 	Bids            []Level
 	Asks            []Level
+	Rate            Rate // Only used by UpdateRate.
 	Timestamp       time.Time
 	IngestionMicros int64
 }
@@ -37,12 +48,14 @@ type PriceLevel struct {
 	Exchange  string  `json:"exchange"`
 	UpdatedAt int64   `json:"updated_at"`
 }
-type OrderBookSnapshot struct {
-	Symbol    string       `json:"symbol"`
-	Exchange  string       `json:"exchange"`
-	Bids      []PriceLevel `json:"bids"`
-	Asks      []PriceLevel `json:"asks"`
-	Timestamp time.Time    `json:"timestamp"`
+
+// ExchangeQuote is the best bid and ask of one exchange. A price of zero means none.
+type ExchangeQuote struct {
+	Exchange    string  `json:"exchange"`
+	BidPrice    float64 `json:"bid_price"`
+	BidQuantity float64 `json:"bid_quantity"`
+	AskPrice    float64 `json:"ask_price"`
+	AskQuantity float64 `json:"ask_quantity"`
 }
 
 type ConsolidatedBook struct {
@@ -55,6 +68,8 @@ type ConsolidatedBook struct {
 	Bids        []PriceLevel `json:"bids"`
 	Asks        []PriceLevel `json:"asks"`
 	LastUpdated time.Time    `json:"last_updated"`
+	// Quotes holds every exchange's best prices, which can be too far from the global best to be in Bids or Asks.
+	Quotes []ExchangeQuote `json:"quotes"`
 	// BestRoute is the best cross-exchange trade right now, even when it loses money.
 	BestRoute *ArbitrageOpportunity `json:"best_route,omitempty"`
 }

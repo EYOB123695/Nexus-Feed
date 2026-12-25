@@ -41,16 +41,6 @@ func NewDispatcher(bufferSize int, fees TakerFees, handler OutputHandler) *Dispa
 	}
 }
 
-// Submit enqueues an exchange update into the dispatcher's buffered queue.
-func (d *Dispatcher) Submit(update types.BookUpdate) bool {
-	select {
-	case d.updateChan <- update:
-		return true
-	default:
-		return false
-	}
-}
-
 // SubmitBlocking pushes an update into the queue, blocking until space is available or context cancelled.
 func (d *Dispatcher) SubmitBlocking(ctx context.Context, update types.BookUpdate) error {
 	select {
