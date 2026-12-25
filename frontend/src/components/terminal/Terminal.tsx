@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState } from 'react';
+import dynamic from 'next/dynamic';
 import { useMarketStream } from '@/hooks/useMarketStream';
 import Header from '@/components/Header';
 import TelemetryBar from '@/components/TelemeterBar';
@@ -8,10 +9,17 @@ import OrderBook from '@/components/OrderBook';
 import ArbitrageRadar from '@/components/ArbitrageRadar';
 import DepthChart from '@/components/DepthChart';
 import FeedHealth from '@/components/FeedHealth';
+import TradeTape from './TradeTape';
 import { usePreferences } from '@/hooks/usePreferences';
 import { bestRoute } from '@/lib/arbitrage';
 import { MarketSymbol } from '@/types/market';
 import { Activity, Zap } from 'lucide-react';
+
+// The chart library needs a browser, and loading it later shows the prices sooner.
+const PriceChart = dynamic(() => import('./PriceChart'), {
+  ssr: false,
+  loading: () => <div className="h-[21.25rem] sm:h-[23.25rem] rounded-xl border border-gray-800/80 bg-[#0B0E14]" />,
+});
 
 interface TerminalProps {
   /** The market named in the address, if any. */
@@ -31,6 +39,7 @@ export default function Terminal({ requestedSymbol }: TerminalProps) {
   // 1. WEBSOCKET HOOK: Connects to Go backend and provides live reactive state
   const {
     book,
+    trades,
     arbitrageOpportunities,
     connectionStatus,
     clearArbitrageHistory,
@@ -107,8 +116,9 @@ export default function Terminal({ requestedSymbol }: TerminalProps) {
         {/* 4. MAIN BENTO GRID */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 flex-1 items-start">
           
-          {/* LEFT COLUMN (7 Cols): Liquidity Depth & Consolidated L2 Order Book */}
-          <div className="lg:col-span-7 flex flex-col gap-4">
+          {/* LEFT COLUMN (7 Cols): Price Chart, Liquidity Depth & Consolidated L2 Order Book */}
+          <div className="lg:col-span-7 min-w-0 flex flex-col gap-4">
+            <PriceChart symbol={activeSymbol} liveTrades={trades} />
             <DepthChart book={book} />
             <OrderBook book={book} />
           </div>
@@ -121,6 +131,7 @@ export default function Terminal({ requestedSymbol }: TerminalProps) {
               onClearHistory={clearArbitrageHistory}
             />
 
+            <TradeTape symbol={activeSymbol} liveTrades={trades} />
             <FeedHealth />
           </div>
 

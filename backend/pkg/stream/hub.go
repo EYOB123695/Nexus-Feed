@@ -51,6 +51,7 @@ type Hub struct {
 	mu            sync.RWMutex
 	activeClients int64
 	upgrader      websocket.Upgrader
+	trades        tradeLog
 }
 
 // isSubscribed checks if the client is subscribed to a specific symbol or subscribed to ALL.
@@ -280,10 +281,48 @@ func (h *Hub) BroadcastArbitrage(arbs []*types.ArbitrageOpportunity) {
 	}
 }
 
+// BroadcastTrades sends each market's new trades, oldest first, to its subscribed clients.
+func (h *Hub) BroadcastTrades(trades []types.Trade) {
+	if len(trades) == 0 {
+		return
+	}
+	bySymbol := make(map[string][]types.Trade)
+	for _, trade := range trades {
+		bySymbol[trade.Symbol] = append(bySymbol[trade.Symbol], trade)
+	}
+	h.trades.add(bySymbol)
+
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	if len(h.clients) == 0 {
+		return
+	}
+	for symbol, symbolTrades := range bySymbol {
+		payload, err := json.Marshal(WSMessage{Type: "trades", Data: symbolTrades, Timestamp: time.Now().UnixMicro()})
+		if err != nil {
+			continue
+		}
+		for client := range h.clients {
+			if client.isSubscribed(symbol) {
+				select {
+				case client.send <- payload:
+				default:
+				}
+			}
+		}
+	}
+}
+
+// RecentTrades returns a market's latest trades, oldest first, for clients that just arrived.
+func (h *Hub) RecentTrades(symbol string) []types.Trade {
+	return h.trades.recent(symbol)
+}
+
 // HandleConflatedBatch connects the Conflator directly to the Hub's broadcast methods.
-func (h *Hub) HandleConflatedBatch(snapshots []types.ConsolidatedBook, arbs []*types.ArbitrageOpportunity) {
+func (h *Hub) HandleConflatedBatch(snapshots []types.ConsolidatedBook, arbs []*types.ArbitrageOpportunity, trades []types.Trade) {
 	h.BroadcastBooks(snapshots)
 	h.BroadcastArbitrage(arbs)
+	h.BroadcastTrades(trades)
 }
 
 func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {

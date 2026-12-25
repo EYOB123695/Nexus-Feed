@@ -40,6 +40,7 @@ type coinbaseEvent struct {
 	ProductID string                `json:"product_id"`
 	Updates   []coinbaseLevelUpdate `json:"updates"`
 	Tickers   []coinbaseTicker      `json:"tickers"`
+	Trades    []coinbaseTrade       `json:"trades"`
 }
 
 type coinbaseLevelUpdate struct {
@@ -48,26 +49,38 @@ type coinbaseLevelUpdate struct {
 	Quantity string `json:"new_quantity"`
 }
 
+type coinbaseTrade struct {
+	ID        string    `json:"trade_id"`
+	ProductID string    `json:"product_id"`
+	Price     string    `json:"price"`
+	Size      string    `json:"size"`
+	Time      time.Time `json:"time"`
+	MakerSide string    `json:"side"` // "BUY" or "SELL"
+}
+
 type coinbaseTicker struct {
 	ProductID string `json:"product_id"`
 	BestBid   string `json:"best_bid"`
 	BestAsk   string `json:"best_ask"`
 }
 
-// CoinbaseAdapter manages a live WebSocket connection to Coinbase's public depth feed.
+// CoinbaseAdapter manages a live WebSocket connection to Coinbase's public depth and trade feeds.
 // Its markets are priced in USD, so it also streams the USDT rate to compare them with Binance.
 type CoinbaseAdapter struct {
 	symbols    []string
 	dispatcher *engine.Dispatcher
+	onTrade    TradeHandler
 	monitor    *feedMonitor
 	streamURL  string
+	rate       types.Rate // The latest USDT rate, zero while unknown.
 }
 
 // NewCoinbaseAdapter constructs and initializes a new CoinbaseAdapter.
-func NewCoinbaseAdapter(symbols []string, dispatcher *engine.Dispatcher) *CoinbaseAdapter {
+func NewCoinbaseAdapter(symbols []string, dispatcher *engine.Dispatcher, onTrade TradeHandler) *CoinbaseAdapter {
 	return &CoinbaseAdapter{
 		symbols:    symbols,
 		dispatcher: dispatcher,
+		onTrade:    onTrade,
 		monitor:    newFeedMonitor("coinbase"),
 		streamURL:  coinbaseStreamURL,
 	}
@@ -105,6 +118,7 @@ func (c *CoinbaseAdapter) connectAndStream(ctx context.Context) error {
 	for _, subscription := range []coinbaseSubscription{
 		{Type: "subscribe", Channel: "ticker", ProductIDs: []string{usdtProductID}},
 		{Type: "subscribe", Channel: "level2", ProductIDs: productIDs},
+		{Type: "subscribe", Channel: "market_trades", ProductIDs: productIDs},
 	} {
 		if err := conn.WriteJSON(subscription); err != nil {
 			return fmt.Errorf("failed to send subscription message: %w", err)
@@ -142,6 +156,16 @@ func (c *CoinbaseAdapter) handle(ctx context.Context, msg coinbaseMessage, recei
 			if err := c.publishLevels(ctx, event, receivedAt); err != nil {
 				return err
 			}
+		case "market_trades":
+			// The snapshot repeats old trades, so only new ones are used.
+			if event.Type == "snapshot" {
+				continue
+			}
+			for _, trade := range event.Trades {
+				if err := c.handleTrade(trade); err != nil {
+					return err
+				}
+			}
 		case "ticker":
 			for _, ticker := range event.Tickers {
 				if ticker.ProductID != usdtProductID {
@@ -157,6 +181,31 @@ func (c *CoinbaseAdapter) handle(ctx context.Context, msg coinbaseMessage, recei
 			}
 		}
 	}
+	return nil
+}
+
+func (c *CoinbaseAdapter) handleTrade(trade coinbaseTrade) error {
+	if c.rate == (types.Rate{}) {
+		return nil
+	}
+	level, err := parseLevel(trade.Price, trade.Size)
+	if err != nil {
+		return err
+	}
+	// Coinbase reports the side of the order that was waiting, so the taker is the other one.
+	side := types.Sell
+	if trade.MakerSide == "SELL" {
+		side = types.Buy
+	}
+	c.onTrade(types.Trade{
+		ID:         trade.ID,
+		Exchange:   "coinbase",
+		Symbol:     c.normalizeSymbol(trade.ProductID),
+		Side:       side,
+		Price:      level.Price * (c.rate.Bid + c.rate.Ask) / 2,
+		Quantity:   level.Quantity,
+		TimeMillis: trade.Time.UnixMilli(),
+	})
 	return nil
 }
 
@@ -186,6 +235,7 @@ func (c *CoinbaseAdapter) publishLevels(ctx context.Context, event coinbaseEvent
 }
 
 func (c *CoinbaseAdapter) publishRate(ctx context.Context, rate types.Rate, receivedAt time.Time) error {
+	c.rate = rate
 	for _, symbol := range c.symbols {
 		err := c.dispatcher.SubmitBlocking(ctx, types.BookUpdate{
 			Kind:      types.UpdateRate,

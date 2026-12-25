@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"nexus-feed/backend/pkg/auth"
+	"nexus-feed/backend/pkg/candles"
 	"nexus-feed/backend/pkg/conflation"
 	"nexus-feed/backend/pkg/database"
 	"nexus-feed/backend/pkg/engine"
@@ -21,6 +22,7 @@ import (
 	"nexus-feed/backend/pkg/preferences"
 	"nexus-feed/backend/pkg/stream"
 	"nexus-feed/backend/pkg/types"
+	"nexus-feed/backend/pkg/web"
 )
 
 // takerFee reads a fee in basis points from the environment and returns it as a fraction.
@@ -65,8 +67,8 @@ func main() {
 
 	// 4. Start live exchange feeds
 	symbols := []string{"BTC-USDT", "ETH-USDT", "SOL-USDT"}
-	binanceAdapter := ingestion.NewBinanceAdapter(symbols, dispatcher)
-	coinbaseAdapter := ingestion.NewCoinbaseAdapter(symbols, dispatcher)
+	binanceAdapter := ingestion.NewBinanceAdapter(symbols, dispatcher, conflator.PushTrade)
+	coinbaseAdapter := ingestion.NewCoinbaseAdapter(symbols, dispatcher, conflator.PushTrade)
 
 	go binanceAdapter.Start(ctx)
 	go coinbaseAdapter.Start(ctx)
@@ -93,6 +95,11 @@ func main() {
 	mux.Handle("/api/auth/", accounts)
 	mux.Handle("GET /api/me/preferences", accounts.RequireUser(userPreferences.Get))
 	mux.Handle("PUT /api/me/preferences", accounts.RequireUser(userPreferences.Put))
+
+	mux.Handle("GET /api/candles", candles.New(symbols))
+	mux.HandleFunc("GET /api/trades", func(w http.ResponseWriter, r *http.Request) {
+		web.JSON(w, http.StatusOK, wsHub.RecentTrades(r.URL.Query().Get("symbol")))
+	})
 
 	mux.HandleFunc("/ws", func(w http.ResponseWriter, r *http.Request) {
 		wsHub.ServeWS(w, r)

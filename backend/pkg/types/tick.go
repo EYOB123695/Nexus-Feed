@@ -41,6 +41,25 @@ type BookUpdate struct {
 	Timestamp time.Time // When we received it.
 }
 
+// TradeSide is the side of the trader who took an existing order.
+type TradeSide string
+
+const (
+	Buy  TradeSide = "buy"
+	Sell TradeSide = "sell"
+)
+
+// Trade is one completed trade. ID is unique per exchange and symbol.
+type Trade struct {
+	ID         string    `json:"id"`
+	Exchange   string    `json:"exchange"`
+	Symbol     string    `json:"symbol"`
+	Side       TradeSide `json:"side"`
+	Price      float64   `json:"price"`
+	Quantity   float64   `json:"quantity"`
+	TimeMillis int64     `json:"time_millis"`
+}
+
 type PriceLevel struct {
 	Price     float64 `json:"price"`
 	Quantity  float64 `json:"quantity"`

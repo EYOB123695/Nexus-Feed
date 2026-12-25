@@ -27,6 +27,17 @@ export interface PriceLevel {
   total?: number;             // Cumulative volume up to this price level
 }
 
+/** One completed trade. Corresponds to types.Trade in Go. */
+export interface Trade {
+  id: string;                 // Unique per exchange and symbol
+  exchange: ExchangeName | string;
+  symbol: string;
+  side: 'buy' | 'sell';       // What the trader who took an existing order did
+  price: number;              // In USDT
+  quantity: number;
+  time_millis: number;
+}
+
 /**
  * Best bid and ask of one exchange. A price of zero means none.
  * Corresponds to types.ExchangeQuote in Go.
@@ -139,7 +150,7 @@ export interface SystemTelemetry {
  * Corresponds to stream.WSMessage in Go.
  */
 export interface WSMessage<T = unknown> {
-  type: 'book_update' | 'arbitrage' | 'system_metrics';
+  type: 'book_update' | 'trades' | 'arbitrage' | 'system_metrics';
   data: T;
   timestamp: number;
 }
