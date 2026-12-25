@@ -169,6 +169,8 @@ func NewHub() *Hub {
 		upgrader: websocket.Upgrader{
 			ReadBufferSize:  4096,
 			WriteBufferSize: 4096,
+			// Deep books are repetitive text, so compression saves most of the traffic.
+			EnableCompression: true,
 			CheckOrigin: func(r *http.Request) bool {
 				return true
 			},
@@ -295,7 +297,7 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 		hub:           h,
 		conn:          conn,
 		send:          make(chan []byte, clientSendBufferSize),
-		subscriptions: map[string]bool{"ALL": true},
+		subscriptions: make(map[string]bool),
 	}
 
 	h.register <- client
@@ -306,4 +308,3 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 func (h *Hub) GetActiveClients() int {
 	return int(atomic.LoadInt64(&h.activeClients))
 }
-

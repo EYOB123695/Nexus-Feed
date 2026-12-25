@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React from 'react';
 import { useMarketStream } from '@/hooks/useMarketStream';
 import Header from '@/components/Header';
 import TelemetryBar from '@/components/TelemeterBar';
@@ -10,12 +10,6 @@ import DepthChart from '@/components/DepthChart';
 import { Activity, ShieldCheck, Zap } from 'lucide-react';
 
 export default function Home() {
-  const [mounted, setMounted] = useState(false);
-
-  useEffect(() => {
-    setMounted(true);
-  }, []);
-
   // 1. WEBSOCKET HOOK: Connects to Go backend and provides live reactive state
   const {
     book,
@@ -155,8 +149,8 @@ export default function Home() {
         </div>
         <div className="text-gray-500">
           Last Heartbeat:{' '}
-          <span className="text-gray-400" suppressHydrationWarning>
-            {mounted ? new Date(lastTickTime).toLocaleTimeString() : '--:--:--'}
+          <span className="text-gray-400">
+            {lastTickTime ? new Date(lastTickTime).toLocaleTimeString() : '--:--:--'}
           </span>
         </div>
       </footer>

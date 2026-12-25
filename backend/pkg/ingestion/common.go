@@ -2,6 +2,8 @@ package ingestion
 
 import (
 	"context"
+	"errors"
+	"log"
 	"strconv"
 	"time"
 
@@ -9,25 +11,57 @@ import (
 	"nexus-feed/backend/pkg/types"
 )
 
-// parseTopLevel converts an exchange's best price and size into book levels.
-// An exchange reports an empty side as zero, which becomes no levels.
-func parseTopLevel(price, quantity string) ([]types.Level, error) {
+const (
+	minReconnectDelay = time.Second
+	maxReconnectDelay = time.Minute
+	// stableConnection is how long a connection must last before the delay starts over.
+	stableConnection = time.Minute
+)
+
+// errMissedUpdates means the exchange's messages skipped a number, so the book can no longer be
+// trusted. Reconnecting removes the book and loads a new one.
+var errMissedUpdates = errors.New("missed updates")
+
+// runWithReconnect calls stream until ctx is canceled. The delay doubles while connections keep
+// failing, so an exchange that rejects us is not flooded with requests.
+func runWithReconnect(ctx context.Context, name string, stream func(context.Context) error) {
+	delay := minReconnectDelay
+	for {
+		log.Printf("[%s] Connecting to live WebSocket feed...", name)
+		startedAt := time.Now()
+		err := stream(ctx)
+		if ctx.Err() != nil {
+			log.Printf("[%s] Ingestion stopped by context cancellation.", name)
+			return
+		}
+		if time.Since(startedAt) >= stableConnection {
+			delay = minReconnectDelay
+		}
+		log.Printf("[%s] Connection lost: %v. Reconnecting in %v...", name, err, delay)
+
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(delay):
+		}
+		delay = min(delay*2, maxReconnectDelay)
+	}
+}
+
+// parseLevel converts an exchange's price and quantity text into a book level.
+func parseLevel(price, quantity string) (types.Level, error) {
 	p, err := strconv.ParseFloat(price, 64)
 	if err != nil {
-		return nil, err
+		return types.Level{}, err
 	}
 	q, err := strconv.ParseFloat(quantity, 64)
 	if err != nil {
-		return nil, err
+		return types.Level{}, err
 	}
-	if p <= 0 || q <= 0 {
-		return nil, nil
-	}
-	return []types.Level{{Price: p, Quantity: q}}, nil
+	return types.Level{Price: p, Quantity: q}, nil
 }
 
 // clearBooks removes all of an exchange's prices by sending an empty snapshot per symbol.
-// It blocks when the queue is full because losing one of these would leave stale prices behind.
 func clearBooks(ctx context.Context, dispatcher *engine.Dispatcher, exchange string, symbols []string) {
 	for _, symbol := range symbols {
 		err := dispatcher.SubmitBlocking(ctx, types.BookUpdate{

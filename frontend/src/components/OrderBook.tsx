@@ -56,9 +56,13 @@ export default function OrderBook({ book }: OrderBookProps) {
     );
   }
 
-  // Asks are ascending from best ask upwards; reverse so best ask is closest to spread banner
-  const visibleAsks = book.asks.slice(0, depthLimit).reverse();
+  // Both start with the best price. The asks list is drawn upwards, so its best ask touches the spread.
+  const visibleAsks = book.asks.slice(0, depthLimit);
   const visibleBids = book.bids.slice(0, depthLimit);
+
+  // Both sides share one scale, so the bars can be compared.
+  const maxTotal = Math.max(visibleAsks.at(-1)?.total ?? 0, visibleBids.at(-1)?.total ?? 0);
+  const barWidth = (total = 0) => `${maxTotal > 0 ? (total / maxTotal) * 100 : 0}%`;
 
   return (
     <div className="bg-[#0B0E14] border border-gray-800/80 rounded-xl overflow-hidden flex flex-col font-mono shadow-xl">
@@ -102,7 +106,7 @@ export default function OrderBook({ book }: OrderBookProps) {
       </div>
 
       {/* Asks (Sell Orders) */}
-      <div className="flex flex-col-reverse justify-end overflow-hidden max-h-[280px] overflow-y-auto scrollbar-thin scrollbar-thumb-gray-800">
+      <div className="flex flex-col-reverse overflow-hidden max-h-[280px] overflow-y-auto scrollbar-thin scrollbar-thumb-gray-800">
         {visibleAsks.map((lvl, idx) => (
           <div
             key={`ask-${lvl.exchange}-${lvl.price}-${idx}`}
@@ -110,7 +114,7 @@ export default function OrderBook({ book }: OrderBookProps) {
           >
             <div
               className="absolute inset-y-0 right-0 bg-rose-500/15 pointer-events-none transition-all duration-75"
-              style={{ width: `${lvl.depthPct ?? 0}%` }}
+              style={{ width: barWidth(lvl.total) }}
             />
             <div className="relative z-10 flex items-center">
               {getExchangeBadge(lvl.exchange)}
@@ -157,7 +161,7 @@ export default function OrderBook({ book }: OrderBookProps) {
           >
             <div
               className="absolute inset-y-0 right-0 bg-emerald-500/15 pointer-events-none transition-all duration-75"
-              style={{ width: `${lvl.depthPct ?? 0}%` }}
+              style={{ width: barWidth(lvl.total) }}
             />
             <div className="relative z-10 flex items-center">
               {getExchangeBadge(lvl.exchange)}

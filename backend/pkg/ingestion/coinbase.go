@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"strconv"
 	"strings"
 	"time"
 
@@ -13,68 +14,71 @@ import (
 	"nexus-feed/backend/pkg/types"
 )
 
-type coinbaseSubscriptionMessage struct {
+const (
+	coinbaseStreamURL = "wss://advanced-trade-ws.coinbase.com"
+	// usdtProductID is the Coinbase market that prices one USDT in US dollars.
+	usdtProductID = "USDT-USD"
+)
+
+type coinbaseSubscription struct {
 	Type       string   `json:"type"`
+	Channel    string   `json:"channel"`
 	ProductIDs []string `json:"product_ids"`
-	Channels   []string `json:"channels"`
 }
 
-type coinbaseTickerEvent struct {
-	Type        string    `json:"type"`
-	Sequence    int64     `json:"sequence"`
-	ProductID   string    `json:"product_id"`
-	Price       string    `json:"price"`
-	BestBid     string    `json:"best_bid"`
-	BestBidSize string    `json:"best_bid_size"`
-	BestAsk     string    `json:"best_ask"`
-	BestAskSize string    `json:"best_ask_size"`
-	Time        time.Time `json:"time"`
+// coinbaseMessage is numbered per connection, starting at 0, across all channels.
+type coinbaseMessage struct {
+	Type        string          `json:"type"` // Only set to "error".
+	Message     string          `json:"message"`
+	Channel     string          `json:"channel"`
+	SequenceNum int64           `json:"sequence_num"`
+	Events      []coinbaseEvent `json:"events"`
 }
 
-// CoinbaseAdapter manages a live WebSocket connection to Coinbase Exchange.
+type coinbaseEvent struct {
+	Type      string                `json:"type"` // "snapshot" or "update"
+	ProductID string                `json:"product_id"`
+	Updates   []coinbaseLevelUpdate `json:"updates"`
+	Tickers   []coinbaseTicker      `json:"tickers"`
+}
+
+type coinbaseLevelUpdate struct {
+	Side     string `json:"side"` // "bid" or "offer"
+	Price    string `json:"price_level"`
+	Quantity string `json:"new_quantity"`
+}
+
+type coinbaseTicker struct {
+	ProductID string `json:"product_id"`
+	BestBid   string `json:"best_bid"`
+	BestAsk   string `json:"best_ask"`
+}
+
+// CoinbaseAdapter manages a live WebSocket connection to Coinbase's public depth feed.
+// Its markets are priced in USD, so it also streams the USDT rate to compare them with Binance.
 type CoinbaseAdapter struct {
-	symbols        []string
-	dispatcher     *engine.Dispatcher
-	reconnectDelay time.Duration
+	symbols    []string
+	dispatcher *engine.Dispatcher
+	streamURL  string
 }
 
 // NewCoinbaseAdapter constructs and initializes a new CoinbaseAdapter.
 func NewCoinbaseAdapter(symbols []string, dispatcher *engine.Dispatcher) *CoinbaseAdapter {
 	return &CoinbaseAdapter{
-		symbols:        symbols,
-		dispatcher:     dispatcher,
-		reconnectDelay: 2 * time.Second,
+		symbols:    symbols,
+		dispatcher: dispatcher,
+		streamURL:  coinbaseStreamURL,
 	}
 }
 
 // Start launches the Coinbase ingestion loop with automatic reconnection.
 func (c *CoinbaseAdapter) Start(ctx context.Context) {
-	for {
-		select {
-		case <-ctx.Done():
-			log.Println("[Coinbase] Ingestion stopped by context cancellation.")
-			return
-		default:
-			log.Println("[Coinbase] Connecting to live WebSocket feed...")
-			if err := c.connectAndStream(ctx); err != nil {
-				log.Printf("[Coinbase] Connection error: %v. Reconnecting in %v...", err, c.reconnectDelay)
-			}
-
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(c.reconnectDelay):
-			}
-		}
-	}
+	runWithReconnect(ctx, "Coinbase", c.connectAndStream)
 }
 
-// connectAndStream dials Coinbase WebSocket feed, subscribes, and processes market ticks.
+// connectAndStream keeps every symbol's book up to date until the connection fails or misses an update.
 func (c *CoinbaseAdapter) connectAndStream(ctx context.Context) error {
-	url := "wss://ws-feed.exchange.coinbase.com"
-
-	dialer := websocket.DefaultDialer
-	conn, _, err := dialer.DialContext(ctx, url, nil)
+	conn, _, err := websocket.DefaultDialer.DialContext(ctx, c.streamURL, nil)
 	if err != nil {
 		return fmt.Errorf("failed to dial Coinbase: %w", err)
 	}
@@ -82,78 +86,126 @@ func (c *CoinbaseAdapter) connectAndStream(ctx context.Context) error {
 	// Quotes from a dropped connection are no longer valid, so remove them until we reconnect.
 	defer clearBooks(ctx, c.dispatcher, "coinbase", c.symbols)
 
-	var productIDs []string
-	for _, sym := range c.symbols {
-		productIDs = append(productIDs, c.toCoinbaseProductID(sym))
-	}
-	productIDs = append(productIDs, usdtProductID)
-
-	subMsg := coinbaseSubscriptionMessage{
-		Type:       "subscribe",
-		ProductIDs: productIDs,
-		Channels:   []string{"ticker"},
+	// Hide prices until this connection reports a current USDT rate.
+	if err := c.publishRate(ctx, types.Rate{}, time.Now()); err != nil {
+		return err
 	}
 
-	if err := conn.WriteJSON(subMsg); err != nil {
-		return fmt.Errorf("failed to send subscription message: %w", err)
+	productIDs := make([]string, len(c.symbols))
+	for i, symbol := range c.symbols {
+		productIDs[i] = c.toCoinbaseProductID(symbol)
 	}
-
+	for _, subscription := range []coinbaseSubscription{
+		{Type: "subscribe", Channel: "ticker", ProductIDs: []string{usdtProductID}},
+		{Type: "subscribe", Channel: "level2", ProductIDs: productIDs},
+	} {
+		if err := conn.WriteJSON(subscription); err != nil {
+			return fmt.Errorf("failed to send subscription message: %w", err)
+		}
+	}
 	log.Printf("[Coinbase] Connected successfully. Subscribed to: %v", productIDs)
-	converter := newUSDTConverter()
 
-	for {
-		select {
-		case <-ctx.Done():
-			return nil
-		default:
-			_, rawMsg, err := conn.ReadMessage()
-			if err != nil {
-				return fmt.Errorf("read error: %w", err)
+	for nextSequence := int64(0); ctx.Err() == nil; nextSequence++ {
+		_, rawMsg, err := conn.ReadMessage()
+		if err != nil {
+			return fmt.Errorf("read error: %w", err)
+		}
+		receivedAt := time.Now()
+
+		var msg coinbaseMessage
+		if err := json.Unmarshal(rawMsg, &msg); err != nil {
+			return fmt.Errorf("unreadable message: %w", err)
+		}
+		if msg.Type == "error" {
+			return fmt.Errorf("Coinbase reported: %s", msg.Message)
+		}
+		if msg.SequenceNum != nextSequence {
+			return fmt.Errorf("%w: expected %d, got %d", errMissedUpdates, nextSequence, msg.SequenceNum)
+		}
+		if err := c.handle(ctx, msg, receivedAt); err != nil {
+			return err
+		}
+	}
+	return ctx.Err()
+}
+
+func (c *CoinbaseAdapter) handle(ctx context.Context, msg coinbaseMessage, receivedAt time.Time) error {
+	for _, event := range msg.Events {
+		switch msg.Channel {
+		case "l2_data":
+			if err := c.publishLevels(ctx, event, receivedAt); err != nil {
+				return err
 			}
-
-			now := time.Now()
-			ingestionMicros := now.UnixNano() / 1000
-
-			var event coinbaseTickerEvent
-			if err := json.Unmarshal(rawMsg, &event); err != nil {
-				continue
-			}
-
-			if event.Type != "ticker" {
-				continue
-			}
-
-			bids, errBid := parseTopLevel(event.BestBid, event.BestBidSize)
-			asks, errAsk := parseTopLevel(event.BestAsk, event.BestAskSize)
-			if errBid != nil || errAsk != nil {
-				continue
-			}
-
-			timestamp := event.Time
-			if timestamp.IsZero() {
-				timestamp = now
-			}
-
-			// The ticker channel carries the full current top of book, so it replaces the last one.
-			quote := types.BookUpdate{
-				Kind:            types.UpdateSnapshot,
-				Exchange:        "coinbase",
-				Symbol:          c.normalizeSymbol(event.ProductID),
-				Bids:            bids,
-				Asks:            asks,
-				Timestamp:       timestamp,
-				IngestionMicros: ingestionMicros,
-			}
-
-			if event.ProductID == usdtProductID {
-				for _, update := range converter.setRate(quote) {
-					c.dispatcher.Submit(update)
+		case "ticker":
+			for _, ticker := range event.Tickers {
+				if ticker.ProductID != usdtProductID {
+					continue
 				}
-			} else if update, ok := converter.convert(quote); ok {
-				c.dispatcher.Submit(update)
+				rate, err := usdToUSDT(ticker)
+				if err != nil {
+					return err
+				}
+				if err := c.publishRate(ctx, rate, receivedAt); err != nil {
+					return err
+				}
 			}
 		}
 	}
+	return nil
+}
+
+// publishLevels waits when the engine's queue is full, because dropping a change would corrupt the book.
+func (c *CoinbaseAdapter) publishLevels(ctx context.Context, event coinbaseEvent, receivedAt time.Time) error {
+	update := types.BookUpdate{
+		Kind:            types.UpdateDelta,
+		Exchange:        "coinbase",
+		Symbol:          c.normalizeSymbol(event.ProductID),
+		Timestamp:       receivedAt,
+		IngestionMicros: receivedAt.UnixMicro(),
+	}
+	if event.Type == "snapshot" {
+		update.Kind = types.UpdateSnapshot
+	}
+	for _, change := range event.Updates {
+		level, err := parseLevel(change.Price, change.Quantity)
+		if err != nil {
+			return err
+		}
+		if change.Side == "bid" {
+			update.Bids = append(update.Bids, level)
+		} else {
+			update.Asks = append(update.Asks, level)
+		}
+	}
+	return c.dispatcher.SubmitBlocking(ctx, update)
+}
+
+func (c *CoinbaseAdapter) publishRate(ctx context.Context, rate types.Rate, receivedAt time.Time) error {
+	for _, symbol := range c.symbols {
+		err := c.dispatcher.SubmitBlocking(ctx, types.BookUpdate{
+			Kind:            types.UpdateRate,
+			Exchange:        "coinbase",
+			Symbol:          symbol,
+			Rate:            rate,
+			Timestamp:       receivedAt,
+			IngestionMicros: receivedAt.UnixMicro(),
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// usdToUSDT uses the price each trade would really get: selling a coin for USD means buying USDT
+// at the ask, and buying a coin with USD means selling USDT at the bid.
+func usdToUSDT(ticker coinbaseTicker) (types.Rate, error) {
+	bid, bidErr := strconv.ParseFloat(ticker.BestBid, 64)
+	ask, askErr := strconv.ParseFloat(ticker.BestAsk, 64)
+	if bidErr != nil || askErr != nil || bid <= 0 || ask <= 0 {
+		return types.Rate{}, fmt.Errorf("unusable USDT rate: bid %q, ask %q", ticker.BestBid, ticker.BestAsk)
+	}
+	return types.Rate{Bid: 1 / ask, Ask: 1 / bid}, nil
 }
 
 // toCoinbaseProductID converts standard symbol format (e.g. "BTC-USDT") to Coinbase format (e.g. "BTC-USD").

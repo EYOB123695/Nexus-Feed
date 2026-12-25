@@ -168,3 +168,52 @@ func TestConcurrentReadsAndWrites(t *testing.T) {
 	}()
 	wg.Wait()
 }
+
+func TestRateConvertsPricesWithoutResendingThem(t *testing.T) {
+	cb := NewConsolidatedOrderBook("BTC-USDT", nil)
+	rate := func(bid, ask float64) types.ConsolidatedBook {
+		book, _ := cb.ApplyUpdate(types.BookUpdate{
+			Kind: types.UpdateRate, Exchange: "coinbase", Rate: types.Rate{Bid: bid, Ask: ask},
+		})
+		return book
+	}
+
+	rate(0, 0)
+	if book, _ := cb.ApplyUpdate(quote("coinbase", 100, 2, 110, 3)); len(book.Bids)+len(book.Asks) != 0 || book.BestRoute != nil {
+		t.Fatalf("showed prices before the rate was known: %+v", book)
+	}
+	if book := rate(2, 3); book.BestBid != 200 || book.BestAsk != 330 || book.Quotes[0].BidQuantity != 2 {
+		t.Errorf("converted book = %+v, want 200/330", book)
+	}
+	// Changes still use the exchange's own prices, and a new rate starts from those.
+	cb.ApplyUpdate(types.BookUpdate{Kind: types.UpdateDelta, Exchange: "coinbase", Bids: []types.Level{{Price: 100}, {Price: 90, Quantity: 1}}})
+	if book := rate(1, 1); len(book.Bids) != 1 || book.BestBid != 90 || book.BestAsk != 110 {
+		t.Errorf("book after delta and new rate = %+v, want 90/110", book)
+	}
+}
+
+func TestMergesDeepBooksInPriceOrder(t *testing.T) {
+	cb := NewConsolidatedOrderBook("BTC-USDT", nil)
+	deep := func(exchange string, start float64) types.BookUpdate {
+		update := types.BookUpdate{Kind: types.UpdateSnapshot, Exchange: exchange}
+		for i := 0.0; i < 100; i++ {
+			update.Bids = append(update.Bids, types.Level{Price: start - 2*i, Quantity: 1})
+			update.Asks = append(update.Asks, types.Level{Price: start + 5 + 2*i, Quantity: 1})
+		}
+		return update
+	}
+	cb.ApplyUpdate(deep("binance", 1000))
+	book, _ := cb.ApplyUpdate(deep("coinbase", 999))
+
+	if len(book.Bids) != viewDepth || len(book.Asks) != viewDepth {
+		t.Fatalf("got %d bids and %d asks, want %d", len(book.Bids), len(book.Asks), viewDepth)
+	}
+	for i := range book.Bids {
+		if want := 1000 - float64(i); book.Bids[i].Price != want {
+			t.Fatalf("bid %d = %v, want %v", i, book.Bids[i].Price, want)
+		}
+		if want := 1004 + float64(i); book.Asks[i].Price != want {
+			t.Fatalf("ask %d = %v, want %v", i, book.Asks[i].Price, want)
+		}
+	}
+}

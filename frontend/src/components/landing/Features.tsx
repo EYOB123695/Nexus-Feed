@@ -32,7 +32,7 @@ function LadderVisual() {
       </thead>
       <tbody>
         {rows.map((row) => (
-          <tr key={`${row.side}-${row.exchange}`} className="border-t border-gray-800">
+          <tr key={`${row.side}-${row.exchange}-${row.price}`} className="border-t border-gray-800">
             <td className="py-2.5 text-gray-300">{EXCHANGE_NAMES[row.exchange] ?? row.exchange}</td>
             <td
               className={`py-2.5 text-right ${row.side === 'ask' ? 'text-rose-400' : 'text-emerald-400'}`}

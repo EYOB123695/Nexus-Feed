@@ -22,9 +22,20 @@ export interface PriceLevel {
   exchange: ExchangeName | string; // Originating exchange ('binance' | 'coinbase' | 'kraken')
   updated_at: number;         // Microsecond Unix timestamp
   
-  // Client-side computed fields for visual depth bar rendering
+  // Computed in the browser
   total?: number;             // Cumulative volume up to this price level
-  depthPct?: number;          // Relative percentage for depth background bar (0 - 100%)
+}
+
+/**
+ * Best bid and ask of one exchange. A price of zero means none.
+ * Corresponds to types.ExchangeQuote in Go.
+ */
+export interface ExchangeQuote {
+  exchange: ExchangeName | string;
+  bid_price: number;
+  bid_quantity: number;
+  ask_price: number;
+  ask_quantity: number;
 }
 
 /**
@@ -41,6 +52,7 @@ export interface ConsolidatedBook {
   bids: PriceLevel[];         // Sorted descending (highest bid first)
   asks: PriceLevel[];         // Sorted ascending (lowest ask first)
   last_updated: string;       // Timestamp string from Go time.Time
+  quotes?: ExchangeQuote[];   // Best prices per exchange, missing from older servers
   best_route?: ArbitrageOpportunity; // Best cross-exchange trade right now, even at a loss
 }
 
