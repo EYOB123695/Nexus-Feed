@@ -1,5 +1,5 @@
 import type { Metadata } from 'next';
-import { Inter, JetBrains_Mono } from 'next/font/google';
+import { Archivo, Inter, JetBrains_Mono } from 'next/font/google';
 import QueryProvider from '@/lib/query-provider';
 import './globals.css';
 
@@ -13,9 +13,15 @@ const jetbrainsMono = JetBrains_Mono({
   subsets: ['latin'],
 });
 
+const archivo = Archivo({
+  variable: '--font-archivo',
+  subsets: ['latin'],
+  axes: ['wdth'],
+});
+
 export const metadata: Metadata = {
-  title: 'Nexus-Feed | High-Frequency Market Terminal',
-  description: 'Cross-exchange consolidated order book and real-time arbitrage detection engine',
+  title: 'Nexus-Feed | Live cross-exchange market data',
+  description: 'One live order book from Binance and Coinbase, with arbitrage measured after currency conversion and fees.',
 };
 
 export default function RootLayout({
@@ -26,7 +32,7 @@ export default function RootLayout({
   return (
     <html lang="en" className="dark" suppressHydrationWarning>
       <body
-        className={`${inter.variable} ${jetbrainsMono.variable} antialiased bg-[#080B11] text-gray-100 min-h-screen`}
+        className={`${inter.variable} ${jetbrainsMono.variable} ${archivo.variable} antialiased bg-[#080B11] text-gray-100 min-h-screen`}
         suppressHydrationWarning
       >
         <QueryProvider>{children}</QueryProvider>

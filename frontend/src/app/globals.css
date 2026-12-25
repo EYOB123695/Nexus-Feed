@@ -36,3 +36,65 @@ body {
   background: #10B981;
   color: #000000;
 }
+
+/* Home page */
+.font-display {
+  font-family: var(--font-archivo), var(--font-inter), sans-serif;
+  font-stretch: 118%;
+}
+
+.landing-reveal {
+  transition: opacity 0.7s ease-out, transform 0.7s ease-out;
+}
+
+.landing-hidden {
+  opacity: 0;
+  transform: translateY(28px);
+}
+
+.landing-tick {
+  animation: landing-tick 2.4s linear infinite;
+}
+
+@keyframes landing-tick {
+  from { left: -5%; }
+  to { left: 105%; }
+}
+
+.landing-line {
+  position: absolute;
+  left: 6px;
+  top: 8px;
+  bottom: 40px;
+  width: 2px;
+  background: linear-gradient(to bottom, transparent, #fbbf24, transparent) 0 0 / 100% 120px repeat-y, #1f2937;
+  animation: landing-line-y 3s linear infinite;
+}
+
+@keyframes landing-line-y {
+  to { background-position: 0 120px, 0 0; }
+}
+
+@media (min-width: 768px) {
+  .landing-line {
+    left: 0;
+    right: 0;
+    top: 6px;
+    bottom: auto;
+    width: auto;
+    height: 2px;
+    background: linear-gradient(to right, transparent, #fbbf24, transparent) 0 0 / 240px 100% repeat-x, #1f2937;
+    animation-name: landing-line-x;
+  }
+}
+
+@keyframes landing-line-x {
+  to { background-position: 240px 0, 0 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .landing-tick,
+  .landing-line {
+    animation: none;
+  }
+}

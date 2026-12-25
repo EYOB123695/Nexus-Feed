@@ -1,6 +1,7 @@
 'use client';
 
 import React from 'react';
+import Link from 'next/link';
 import { ConnectionStatus, ConsolidatedBook, MarketSymbol } from '@/types/market';
 import { Radio, Zap } from 'lucide-react';
 
@@ -32,7 +33,7 @@ export default function Header({
         {/* 1. LEFT SECTION: BRANDING & SYMBOL SELECTOR */}
         <div className="flex items-center gap-5">
           {/* Logo */}
-          <div className="flex items-center gap-2.5">
+          <Link href="/" className="flex items-center gap-2.5">
             <div className="w-8 h-8 rounded-lg bg-gradient-to-tr from-emerald-500 to-cyan-500 flex items-center justify-center shadow-lg shadow-emerald-500/20">
               <Zap className="w-5 h-5 text-black fill-black" />
             </div>
@@ -47,7 +48,7 @@ export default function Header({
               </div>
               <p className="text-[10px] text-gray-400">Cross-Exchange Market Arbitrage</p>
             </div>
-          </div>
+          </Link>
 
           <div className="h-6 w-px bg-gray-800 hidden sm:block" />
 
